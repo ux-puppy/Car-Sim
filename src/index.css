@@ -1,0 +1,180 @@
+@import url('https://fonts.googleapis.com/css2?family=DM+Mono:wght@500&family=DM+Sans:opsz,wght@9..40,300;9..40,400;9..40,500;9..40,600&display=swap');
+@import 'tailwindcss';
+
+/* Ensure utilities are generated in dev and build (Vite entry: src/index.css). */
+@source './**/*.{ts,tsx}';
+@source '../index.html';
+
+@theme inline {
+  --font-sans: 'DM Sans', ui-sans-serif, system-ui, sans-serif;
+  --font-mono: 'DM Mono', ui-monospace, monospace;
+
+  --color-background: var(--euclid-background);
+  --color-foreground: var(--euclid-foreground);
+  --color-muted-foreground: var(--euclid-muted-foreground);
+  --color-panel: var(--euclid-panel);
+  --color-editor-shell: var(--euclid-editor-shell);
+  --color-panel-elevated: var(--euclid-panel-elevated);
+  --color-border: var(--euclid-border);
+  --color-segment: var(--euclid-segment);
+  --color-segment-active: var(--euclid-segment-active);
+  --color-control: var(--euclid-control);
+  --color-control-hover: var(--euclid-control-hover);
+  --color-inspector-section-hover: var(--euclid-inspector-section-hover);
+  --color-accent: var(--euclid-accent);
+  --color-popover: var(--euclid-popover);
+  --color-switch-off: var(--euclid-switch-track-off);
+  --color-switch-on: var(--euclid-switch-track-on);
+  --color-switch-border: var(--euclid-switch-border);
+  --color-switch-thumb: var(--euclid-switch-thumb);
+  --color-segment-active-fg: var(--euclid-segment-active-fg);
+  --color-ce-positive: var(--ce-positive);
+  --color-ce-negative: var(--ce-negative);
+  --color-ce-warning: var(--ce-warning);
+}
+
+:root {
+  --euclid-scrollbar-size: 6px;
+  --euclid-background: #000000;
+  --euclid-foreground: rgba(255, 255, 255, 0.8);
+  --euclid-muted-foreground: rgba(255, 255, 255, 0.3);
+  --euclid-panel: rgba(255, 255, 255, 0.05);
+  --euclid-editor-shell: rgba(255, 255, 255, 0.05);
+  --euclid-panel-elevated: rgba(255, 255, 255, 0.1);
+  --euclid-border: rgba(255, 255, 255, 0.05);
+  --euclid-segment: rgba(255, 255, 255, 0.1);
+  --euclid-segment-active: #4d4d4d;
+  --euclid-control: rgba(255, 255, 255, 0.05);
+  --euclid-control-hover: rgba(255, 255, 255, 0.08);
+  --euclid-inspector-section-hover: rgba(255, 255, 255, 0.05);
+  --euclid-accent: rgba(255, 255, 255, 0.2);
+  --euclid-popover: #1a1a1a;
+  --euclid-switch-track-off: rgba(0, 0, 0, 0.4);
+  --euclid-switch-track-on: rgba(255, 255, 255, 0.4);
+  --euclid-switch-border: rgba(255, 255, 255, 0.2);
+  --euclid-switch-thumb: #414141;
+  --euclid-segment-active-fg: rgba(255, 255, 255, 0.95);
+  --ce-positive: #5ecf8a;
+  --ce-negative: #e86c6c;
+  --ce-warning: #e8b86c;
+}
+
+html,
+body,
+#root {
+  height: 100%;
+  margin: 0;
+  overflow: hidden;
+}
+
+#root {
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+body {
+  font-family: var(--font-sans);
+  background: var(--euclid-background);
+  color: var(--euclid-foreground);
+}
+
+* {
+  box-sizing: border-box;
+}
+
+a {
+  color: inherit;
+  text-decoration: none;
+}
+
+.euclid-no-spin {
+  appearance: textfield;
+  -moz-appearance: textfield;
+}
+
+.euclid-no-spin::-webkit-outer-spin-button,
+.euclid-no-spin::-webkit-inner-spin-button {
+  -webkit-appearance: none;
+  margin: 0;
+}
+
+.euclid-scroll-host {
+  position: relative;
+  overflow: hidden;
+  min-width: 0;
+  min-height: 0;
+}
+
+.euclid-scroll-host > .euclid-scroll-viewport {
+  position: absolute;
+  inset: 0;
+  overflow: auto;
+  scrollbar-width: none;
+  -ms-overflow-style: none;
+}
+
+.euclid-scroll-host.euclid-scroll-flow > .euclid-scroll-viewport {
+  position: relative;
+  inset: unset;
+  max-height: inherit;
+  min-height: 0;
+}
+
+.euclid-scroll-host > .euclid-scroll-viewport::-webkit-scrollbar {
+  display: none;
+  width: 0;
+  height: 0;
+}
+
+.euclid-scroll-overlay-track {
+  position: absolute;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  width: var(--euclid-scrollbar-size);
+  pointer-events: none;
+  z-index: 2;
+  opacity: 0;
+  transition: opacity 0.15s ease;
+}
+
+.euclid-scroll-host:hover .euclid-scroll-overlay-track,
+.euclid-scroll-host.euclid-scroll-dragging .euclid-scroll-overlay-track {
+  opacity: 1;
+}
+
+.euclid-scroll-overlay-thumb {
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: 0;
+  border-radius: 999px;
+  background: var(--euclid-accent);
+  pointer-events: auto;
+  cursor: default;
+}
+
+.euclid-native-scroll {
+  scrollbar-width: thin;
+  scrollbar-color: transparent transparent;
+}
+
+.euclid-native-scroll:hover {
+  scrollbar-color: color-mix(in srgb, var(--euclid-accent) 85%, transparent)
+    transparent;
+}
+
+.euclid-native-scroll::-webkit-scrollbar {
+  width: var(--euclid-scrollbar-size);
+  height: var(--euclid-scrollbar-size);
+}
+
+.euclid-native-scroll::-webkit-scrollbar-thumb {
+  border-radius: 999px;
+  background: transparent;
+}
+
+.euclid-native-scroll:hover::-webkit-scrollbar-thumb {
+  background: var(--euclid-accent);
+}

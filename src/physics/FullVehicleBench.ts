@@ -1,0 +1,362 @@
+import * as RAPIER from '@dimforge/rapier3d-compat';
+import type { PhysicsWorld } from './PhysicsWorld';
+import type { VehicleConfig } from './VehicleConfig';
+import type { ChassisTorsion } from './ChassisTorsion';
+import type { DoubleWishboneCorner } from './suspension/DoubleWishboneCorner';
+import { frontLeftHardpoints } from './suspension/HardpointsFromDimensions';
+import {
+  applyBodyMass,
+  assertBenchMass,
+  STAGE4_MASSES,
+  stage4VehicleDynamicMass,
+} from './suspension/MassBudget';
+import { TelemetryBuffer } from '../telemetry/Telemetry';
+import type { VehicleInput } from '../input/InputController';
+import {
+  chassisForwardSpeedMs,
+  Drivetrain,
+  isCoasting,
+} from './Drivetrain';
+import { applyWheelTorqueCommands } from './applyWheelTorqueCommands';
+import { applyPostStepMechanicalLimits } from './mechanicalLimits/applyPostStepMechanicalLimits';
+import {
+  buildVehicleAssembly,
+  chassisBodyCenterYForWheelOnGround,
+} from './vehicle/VehicleAssembly';
+import { RollingRoad, ROAD_SURFACE_Y } from './road/RollingRoad';
+import type { SuspensionRig } from './SuspensionRig';
+import { fillVehicleTelemetry } from './BenchTelemetryFill';
+import { worldDirToBodyLocal } from './suspension/JointHelpers';
+import type { SteeringRack } from './SteeringRack';
+
+const WORLD_Z = { x: 0, y: 0, z: 1 };
+const WORLD_X = { x: 1, y: 0, z: 0 };
+
+interface BodyPose {
+  pos: { x: number; y: number; z: number };
+  rot: RAPIER.Rotation;
+}
+
+export class FullVehicleBench implements SuspensionRig {
+  readonly kind = 'fullVehicle' as const;
+  readonly startY: number;
+  readonly rigAnchor: RAPIER.RigidBody;
+  readonly heaveCarrier: RAPIER.RigidBody;
+  readonly rollCarrier: RAPIER.RigidBody;
+  readonly frontChassis: RAPIER.RigidBody;
+  readonly rearChassis: RAPIER.RigidBody;
+  readonly chassisStub: RAPIER.RigidBody;
+  readonly torsion: ChassisTorsion;
+  readonly corners: DoubleWishboneCorner[];
+  readonly cornerLabels = ['FL', 'FR', 'RL', 'RR'] as const;
+  readonly rearAxle = null;
+  readonly steeringRack: SteeringRack;
+  readonly roads: RollingRoad[];
+
+  private roadHeights = [0, 0, 0, 0];
+  private world: RAPIER.World;
+  private config: VehicleConfig;
+  private initialPoses = new Map<RAPIER.RigidBody, BodyPose>();
+  private drivetrain = new Drivetrain();
+  private driverInput: VehicleInput = {
+    throttle: 0,
+    reverse: 0,
+    brake: 0,
+    steer: 0,
+    handbrake: 0,
+    reset: false,
+    toggleReverse: false,
+  };
+  private drivingTelemetry = {
+    throttle: 0,
+    reverse: 0,
+    brake: 0,
+    handbrake: 0,
+    gearForward: 1,
+    totalDriveTorque: 0,
+  };
+
+  constructor(physicsWorld: PhysicsWorld, config: VehicleConfig) {
+    this.world = physicsWorld.world;
+    this.config = config;
+    const halfLen = config.dimensions.halfSectionLength;
+    const frontHp = frontLeftHardpoints(config.dimensions);
+
+    const startY = chassisBodyCenterYForWheelOnGround(
+      config,
+      frontHp,
+      ROAD_SURFACE_Y,
+    );
+    this.startY = startY;
+
+    const rigPivotZ = halfLen;
+    const pivotWorld = { x: 0, y: startY, z: rigPivotZ };
+
+    this.rigAnchor = this.world.createRigidBody(
+      RAPIER.RigidBodyDesc.fixed().setTranslation(0, 0, 0),
+    );
+
+    this.heaveCarrier = this.makeRigBody(pivotWorld);
+    this.rollCarrier = this.makeRigBody(pivotWorld);
+
+    const assembly = buildVehicleAssembly(this.world, config, startY);
+    this.frontChassis = assembly.frontChassis;
+    this.rearChassis = assembly.rearChassis;
+    this.chassisStub = assembly.frontChassis;
+    this.torsion = assembly.torsion;
+    this.steeringRack = assembly.steeringRack;
+    this.corners = [...assembly.corners];
+
+    this.jointPrismaticY(this.rigAnchor, this.heaveCarrier, pivotWorld);
+    this.jointRevoluteZ(this.heaveCarrier, this.rollCarrier);
+    this.jointRevoluteX(this.rollCarrier, assembly.frontChassis);
+
+    const biases = [-0.55, 0.55, -0.55, 0.55];
+    this.roads = assembly.corners.map((corner, i) => {
+      const h = corner.hub.translation();
+      return new RollingRoad(this.world, h.x, h.z, {
+        lateralBias: biases[i],
+      });
+    });
+
+    for (const body of [
+      this.heaveCarrier,
+      this.rollCarrier,
+      this.frontChassis,
+      this.rearChassis,
+    ]) {
+      this.snapshotPose(body);
+    }
+
+    assertBenchMass(
+      config.dimensions.totalMass,
+      stage4VehicleDynamicMass(),
+    );
+  }
+
+  private makeRigBody(pos: { x: number; y: number; z: number }): RAPIER.RigidBody {
+    const body = this.world.createRigidBody(
+      RAPIER.RigidBodyDesc.dynamic()
+        .setTranslation(pos.x, pos.y, pos.z)
+        .setCanSleep(false)
+        .setLinearDamping(0.12)
+        .setAngularDamping(0.6),
+    );
+    applyBodyMass(body, STAGE4_MASSES.rigCarrier);
+    return body;
+  }
+
+  private snapshotPose(body: RAPIER.RigidBody): void {
+    const t = body.translation();
+    const r = body.rotation();
+    this.initialPoses.set(body, {
+      pos: { x: t.x, y: t.y, z: t.z },
+      rot: { x: r.x, y: r.y, z: r.z, w: r.w },
+    });
+  }
+
+  private jointPrismaticY(
+    anchor: RAPIER.RigidBody,
+    carrier: RAPIER.RigidBody,
+    pivotWorld: { x: number; y: number; z: number },
+  ): void {
+    const j = this.world.createImpulseJoint(
+      RAPIER.JointData.prismatic(
+        { x: pivotWorld.x, y: pivotWorld.y, z: pivotWorld.z },
+        { x: 0, y: 0, z: 0 },
+        { x: 0, y: 1, z: 0 },
+      ),
+      anchor,
+      carrier,
+      true,
+    );
+    j.setContactsEnabled(false);
+  }
+
+  private jointRevoluteZ(
+    a: RAPIER.RigidBody,
+    b: RAPIER.RigidBody,
+  ): void {
+    const ar = a.rotation();
+    const br = b.rotation();
+    const axis1 = worldDirToBodyLocal(ar, WORLD_Z);
+    const axis2 = worldDirToBodyLocal(br, WORLD_Z);
+    const j = this.world.createImpulseJoint(
+      RAPIER.JointData.revoluteWithAxes(
+        { x: 0, y: 0, z: 0 },
+        { x: 0, y: 0, z: 0 },
+        axis1,
+        axis2,
+      ),
+      a,
+      b,
+      true,
+    );
+    j.setContactsEnabled(false);
+  }
+
+  private jointRevoluteX(
+    a: RAPIER.RigidBody,
+    b: RAPIER.RigidBody,
+  ): void {
+    const ar = a.rotation();
+    const br = b.rotation();
+    const axis1 = worldDirToBodyLocal(ar, WORLD_X);
+    const axis2 = worldDirToBodyLocal(br, WORLD_X);
+    const j = this.world.createImpulseJoint(
+      RAPIER.JointData.revoluteWithAxes(
+        { x: 0, y: 0, z: 0 },
+        { x: 0, y: 0, z: 0 },
+        axis1,
+        axis2,
+      ),
+      a,
+      b,
+      true,
+    );
+    j.setContactsEnabled(false);
+  }
+
+  allDynamicBodies(): RAPIER.RigidBody[] {
+    return [
+      this.heaveCarrier,
+      this.rollCarrier,
+      this.frontChassis,
+      this.rearChassis,
+      this.steeringRack.body,
+      ...this.corners.flatMap((c) => c.allDynamicBodies()),
+    ];
+  }
+
+  getRoadHeights(): number[] {
+    return [...this.roadHeights];
+  }
+
+  setRoadHeight(index: number, h: number): void {
+    const clamped = Math.max(-0.05, Math.min(0.45, h));
+    if (index >= 0 && index < this.roadHeights.length) {
+      this.roadHeights[index] = clamped;
+    }
+  }
+
+  fixedUpdate(dt: number, telemetry: TelemetryBuffer): void {
+    for (const body of this.allDynamicBodies()) {
+      body.resetForces(true);
+      body.resetTorques(true);
+    }
+
+    for (let i = 0; i < this.roads.length; i++) {
+      this.roads[i].step(dt, this.roadHeights[i] ?? 0);
+    }
+
+    this.steeringRack.update(dt, this.config);
+    for (const corner of this.corners) {
+      corner.applyCoilover(this.config);
+    }
+
+    const cmds = this.drivetrain.computeWheelTorques(
+      this.driverInput,
+      this.config,
+      this.frontChassis,
+      this.rearChassis,
+    );
+    this.drivingTelemetry.totalDriveTorque = cmds.reduce(
+      (s, c) => s + c.drive,
+      0,
+    );
+    applyWheelTorqueCommands(this.corners, cmds, this.config, dt);
+
+    this.torsion.applyTorsionForces(
+      this.frontChassis,
+      this.rearChassis,
+      this.config,
+    );
+
+    this.world.step();
+
+    const coasting = isCoasting(this.driverInput);
+    const rearLong =
+      (chassisForwardSpeedMs(this.frontChassis) +
+        chassisForwardSpeedMs(this.rearChassis)) /
+      2;
+    for (let i = 0; i < this.corners.length; i++) {
+      const corner = this.corners[i];
+      const coastOpts =
+        i >= 2
+          ? {
+              coasting,
+              config: this.config,
+              chassisLongitudinalSpeedMs: rearLong,
+            }
+          : undefined;
+      corner.enforceHubSpinLock(coastOpts);
+    }
+    applyPostStepMechanicalLimits({
+      config: this.config,
+      corners: this.corners,
+      steeringRack: this.steeringRack,
+      torsion: this.torsion,
+      frontChassis: this.frontChassis,
+      rearChassis: this.rearChassis,
+    });
+    for (let i = 0; i < this.corners.length; i++) {
+      this.corners[i].updateTelemetry();
+    }
+    this.steeringRack.setWheelAngles(
+      this.corners[0].telemetry.steerAngleDeg,
+      this.corners[1].telemetry.steerAngleDeg,
+    );
+
+    fillVehicleTelemetry(
+      telemetry,
+      this.frontChassis,
+      this.rearChassis,
+      this.torsion,
+      this.corners,
+      this.cornerLabels,
+      this.roads,
+      this.roadHeights,
+      stage4VehicleDynamicMass(),
+      this.config,
+      this.steeringRack,
+      this.drivingTelemetry,
+    );
+  }
+
+  setDriverInput(input: VehicleInput): void {
+    if (input.toggleReverse) {
+      this.drivetrain.toggleReverse();
+    }
+    this.driverInput = input;
+    this.steeringRack.setSteerInput(input.steer);
+    this.drivingTelemetry.throttle = input.throttle;
+    this.drivingTelemetry.reverse = input.reverse;
+    this.drivingTelemetry.brake = input.brake;
+    this.drivingTelemetry.handbrake = input.handbrake;
+    this.drivingTelemetry.gearForward = this.drivetrain.forward;
+  }
+
+  private restorePose(body: RAPIER.RigidBody): void {
+    const pose = this.initialPoses.get(body);
+    if (!pose) return;
+    body.setTranslation(pose.pos, true);
+    body.setRotation(pose.rot, true);
+    body.setLinvel({ x: 0, y: 0, z: 0 }, true);
+    body.setAngvel({ x: 0, y: 0, z: 0 }, true);
+  }
+
+  reset(): void {
+    for (const body of this.allDynamicBodies()) {
+      this.restorePose(body);
+    }
+    for (const corner of this.corners) {
+      corner.resetPose();
+    }
+    this.steeringRack.reset();
+    this.roadHeights = [0, 0, 0, 0];
+    for (const road of this.roads) {
+      road.reset(0);
+    }
+  }
+
+}
