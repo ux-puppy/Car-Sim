@@ -45,11 +45,9 @@ export function SegmentedControl<T extends string>({
     const measure = () => {
       const active = list.querySelector<HTMLElement>('[role="tab"][aria-selected="true"]')
       if (!active) return
-      const listRect = list.getBoundingClientRect()
-      const activeRect = active.getBoundingClientRect()
       setIndicator({
-        left: activeRect.left - listRect.left,
-        width: activeRect.width,
+        left: active.offsetLeft,
+        width: active.offsetWidth,
         ready: true,
       })
     }
@@ -69,7 +67,9 @@ export function SegmentedControl<T extends string>({
       className={cn(
         'relative items-center bg-segment p-0.5 text-sm',
         shellRadius,
-        fullWidth ? 'flex w-full min-w-0' : 'inline-flex',
+        fullWidth
+          ? 'flex w-full min-w-0 overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden'
+          : 'inline-flex max-w-full overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden',
         compact && 'h-[30px]',
         controlSurfaceTransition,
         className,
@@ -96,11 +96,12 @@ export function SegmentedControl<T extends string>({
             aria-selected={selected}
             disabled={disabled}
             onClick={() => onChange(opt.value)}
+            title={opt.label}
             className={cn(
-              'relative z-[1] font-medium',
+              'relative z-[1] font-medium whitespace-nowrap',
               thumbRadius,
-              fullWidth ? 'min-w-0 flex-1 truncate px-2' : 'px-2.5 py-1',
-              compact && fullWidth && 'flex h-full items-center justify-center py-0',
+              fullWidth ? 'min-w-max flex-1 px-2.5' : 'shrink-0 px-3 py-1',
+              compact && 'flex h-full items-center justify-center py-0 text-xs',
               'transition-colors duration-200 ease-out motion-reduce:transition-none',
               disabled && 'cursor-not-allowed opacity-50',
               selected

@@ -1,9 +1,13 @@
+import { flushCoalescedCommit } from './interactionCommit';
 import type { SuspensionDebugFlags } from '../rendering/SuspensionDebugRenderer';
 import type { RigKind } from '../physics/SuspensionRig';
 import type { VehicleConfigSnapshot } from '../physics/VehicleConfig';
 import type { RoadParams } from '../physics/road/RoadProfile';
 import type { TerrainPlaneParams } from '../physics/terrain/TerrainPlaneConfig';
 import type { SimulationSettingsParams } from '../simulation/SimulationSettings';
+import type { ChaseCameraParams } from '../rendering/CameraConfig';
+
+export type PersistedCameraMode = 'follow' | 'orbit' | 'chase';
 
 export const INSPECTOR_SETTINGS_KEY = 'car-sim-inspector-settings-v1';
 
@@ -23,6 +27,9 @@ export interface PersistedInspectorSettings {
   terrain?: Partial<TerrainPlaneParams>;
   debug?: SuspensionDebugFlags;
   simulation?: Partial<SimulationSettingsParams>;
+  camera?: Partial<ChaseCameraParams>;
+  /** Follow, chase, or free view. Restored even when the camera pose is not remembered. */
+  cameraMode?: PersistedCameraMode;
   roadHeightsByRig?: Partial<Record<RigKind, number[]>>;
 }
 
@@ -31,11 +38,11 @@ type PersistSources = {
   road: () => RoadParams;
   terrain: () => TerrainPlaneParams;
   simulation: () => SimulationSettingsParams;
+  camera: () => ChaseCameraParams;
 };
 
 let sources: PersistSources | null = null;
 let pending: Partial<PersistedInspectorSettings> = {};
-let debounceTimer: ReturnType<typeof setTimeout> | null = null;
 
 export function bindInspectorPersistSources(next: PersistSources): void {
   sources = next;
@@ -62,10 +69,6 @@ function writeInspectorSettings(settings: PersistedInspectorSettings): void {
 }
 
 export function flushInspectorPersist(): void {
-  if (debounceTimer) {
-    clearTimeout(debounceTimer);
-    debounceTimer = null;
-  }
   const existing = readInspectorSettings();
   const next: PersistedInspectorSettings = {
     version: 1,
@@ -81,6 +84,7 @@ export function flushInspectorPersist(): void {
     next.road = sources.road();
     next.terrain = sources.terrain();
     next.simulation = sources.simulation();
+    next.camera = sources.camera();
   }
   writeInspectorSettings(next);
   pending = {};
@@ -92,9 +96,12 @@ export function scheduleInspectorPersist(
   if (patch) {
     pending = { ...pending, ...patch };
   }
-  if (debounceTimer) clearTimeout(debounceTimer);
-  debounceTimer = setTimeout(() => {
-    debounceTimer = null;
+  flushInspectorPersist();
+}
+
+if (typeof window !== 'undefined') {
+  window.addEventListener('pagehide', () => {
+    flushCoalescedCommit();
     flushInspectorPersist();
-  }, 200);
+  });
 }

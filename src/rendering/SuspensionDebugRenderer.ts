@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import * as RAPIER from '@dimforge/rapier3d-compat';
-import type { DoubleWishboneCorner } from '../physics/suspension/DoubleWishboneCorner';
+import type { IWheelCorner } from '../physics/suspension/WheelCorner';
 export interface SuspensionDebugFlags {
   hardpoints: boolean;
   linkLines: boolean;
@@ -8,6 +8,7 @@ export interface SuspensionDebugFlags {
   coiloverAxis: boolean;
   wheelCenter: boolean;
   springForces: boolean;
+  tyreSimMesh: boolean;
 }
 
 export const defaultSuspensionDebugFlags: SuspensionDebugFlags = {
@@ -17,6 +18,7 @@ export const defaultSuspensionDebugFlags: SuspensionDebugFlags = {
   coiloverAxis: true,
   wheelCenter: true,
   springForces: false,
+  tyreSimMesh: false,
 };
 
 class CornerDebugLayer {
@@ -56,7 +58,7 @@ class CornerDebugLayer {
     this.arrows = [];
   }
 
-  update(corner: DoubleWishboneCorner, flags: SuspensionDebugFlags): void {
+  update(corner: IWheelCorner, flags: SuspensionDebugFlags): void {
     this.clearArrows();
     const lp = corner.worldLinkPoints();
 
@@ -119,14 +121,14 @@ class CornerDebugLayer {
       this.root.add(ah);
     }
 
-    if (flags.springForces && corner.coilover.telemetry.totalForce > 10) {
+    if (flags.springForces && corner.coiloverTelemetry.totalForce > 10) {
       const p = pts[6];
       const dir = new THREE.Vector3(
         pts[7].x - pts[6].x,
         pts[7].y - pts[6].y,
         pts[7].z - pts[6].z,
       ).normalize();
-      const scale = corner.coilover.telemetry.totalForce * 0.00015;
+      const scale = corner.coiloverTelemetry.totalForce * 0.00015;
       const ah = new THREE.ArrowHelper(
         dir,
         new THREE.Vector3(p.x, p.y, p.z),
@@ -160,7 +162,7 @@ export class SuspensionDebugRenderer {
 
   update(
     chassis: RAPIER.RigidBody,
-    corners: DoubleWishboneCorner[],
+    corners: IWheelCorner[],
     flags: SuspensionDebugFlags,
   ): void {
     void chassis;

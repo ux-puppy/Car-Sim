@@ -1,7 +1,7 @@
 import * as RAPIER from '@dimforge/rapier3d-compat';
 import * as THREE from 'three';
 import { TelemetryBuffer } from '../telemetry/Telemetry';
-import type { DoubleWishboneCorner } from './suspension/DoubleWishboneCorner';
+import type { IWheelCorner } from './suspension/WheelCorner';
 import type { RollingRoad } from './road/RollingRoad';
 import type { ChassisTorsion } from './ChassisTorsion';
 import type { VehicleConfig } from './VehicleConfig';
@@ -53,7 +53,7 @@ export function stubRollDeg(stub: RAPIER.RigidBody): number {
 export function fillBenchTelemetry(
   telemetry: TelemetryBuffer,
   stub: RAPIER.RigidBody,
-  corners: DoubleWishboneCorner[],
+  corners: IWheelCorner[],
   cornerLabels: readonly string[],
   roads: RollingRoad[],
   roadHeights: number[],
@@ -118,6 +118,7 @@ export function fillBenchTelemetry(
   telemetry.snapshot.torsion = {
     twistAngleRad: 0,
     twistAngleDeg: 0,
+    maxTwistAngleDeg: 8,
     twistRate: 0,
     restoringTorque: 0,
   };
@@ -138,6 +139,7 @@ export function fillBenchTelemetry(
 
   if (corners.length > 0) {
     telemetry.pushTravelSample(corners[0].telemetry.wheelTravelMm);
+    telemetry.pushWheelOmegaSample(corners.map((c) => c.telemetry.hubOmega));
   }
 }
 
@@ -146,7 +148,7 @@ export function fillVehicleTelemetry(
   frontChassis: RAPIER.RigidBody,
   rearChassis: RAPIER.RigidBody,
   torsion: ChassisTorsion,
-  corners: DoubleWishboneCorner[],
+  corners: IWheelCorner[],
   cornerLabels: readonly string[],
   roads: RollingRoad[],
   roadHeights: number[],
@@ -229,5 +231,6 @@ export function fillVehicleTelemetry(
 
   if (corners.length > 0) {
     telemetry.pushTravelSample(corners[0].telemetry.wheelTravelMm);
+    telemetry.pushWheelOmegaSample(corners.map((c) => c.telemetry.hubOmega));
   }
 }

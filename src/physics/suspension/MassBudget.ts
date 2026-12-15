@@ -31,6 +31,16 @@ export const STAGE3_MASSES = {
 
 export const TIE_ROD_MASS = 1.5;
 
+/**
+ * Simple strut corner. Front uses a steer carrier; rear folds that mass into
+ * the knuckle so unsprung mass still matches upright + hub.
+ */
+export const SIMPLE_CORNER_MASSES = {
+  carrier: 6,
+  knuckle: 6,
+  wheel: STAGE1_MASSES.hubTire,
+} as const;
+
 const frontCornerUnsprung =
   STAGE1_MASSES.upperArm +
   STAGE1_MASSES.lowerArm +

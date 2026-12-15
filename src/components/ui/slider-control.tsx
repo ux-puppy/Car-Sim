@@ -21,6 +21,8 @@ type SliderControlProps = {
   appearance?: 'default' | 'colors'
   formatValue?: (value: number) => string
   readOnly?: boolean
+  /** Preview locally while dragging; call onChange on pointer up / typed commit. */
+  commitOnRelease?: boolean
 }
 
 /** Matches Figma: Default → Hover → Pressed (drag) → Typing (value entry). */
@@ -116,6 +118,7 @@ export function SliderControl({
   appearance = 'default',
   formatValue,
   readOnly = false,
+  commitOnRelease = false,
 }: SliderControlProps) {
   const [hovered, setHovered] = useState(false)
   const [dragging, setDragging] = useState(false)
@@ -130,6 +133,8 @@ export function SliderControl({
   const valueInputRef = useRef<HTMLInputElement>(null)
   const valuePropRef = useRef(value)
   valuePropRef.current = value
+  const onChangeRef = useRef(onChange)
+  onChangeRef.current = onChange
 
   const pendingDragValue = useRef<number | null>(null)
   const dragValueRef = useRef<number | null>(null)
@@ -148,7 +153,17 @@ export function SliderControl({
     removeWindowPointerListeners.current = null
   }, [])
 
-  useEffect(() => () => clearWindowPointerListeners(), [clearWindowPointerListeners])
+  useEffect(
+    () => () => {
+      const pending = pendingDragValue.current
+      clearWindowPointerListeners()
+      pointerSession.current = null
+      if (pending == null) return
+      pendingDragValue.current = null
+      onChangeRef.current(pending)
+    },
+    [clearWindowPointerListeners],
+  )
 
   const displayValue = dragValue ?? value
   const visual = resolveVisualState(editing, dragging, hovered)
@@ -222,11 +237,12 @@ export function SliderControl({
   )
 
   const queuePreviewCommit = useCallback(() => {
+    if (commitOnRelease) return
     scheduleCoalescedCommit(() => {
       const pending = pendingDragValue.current
       if (pending != null) commitToParent(pending)
     })
-  }, [commitToParent])
+  }, [commitOnRelease, commitToParent])
 
   const scheduleVisualFromClientX = useCallback(
     (clientX: number) => {

@@ -34,7 +34,6 @@ class RoadConfigStore {
 
   importParams(params: Partial<RoadParams>): void {
     this.set({ ...ROAD_DEFAULTS, ...params }, false);
-    scheduleInspectorPersist();
   }
 
   applyPreset(preset: RoadPreset): void {

@@ -1,4 +1,5 @@
 import type { CameraMode } from './Camera';
+import type { RigKind } from '../physics/SuspensionRig';
 
 export const CAMERA_PERSIST_KEY = 'car-sim-camera-persist';
 export const CAMERA_LINK_KEY = 'car-sim-camera-link';
@@ -65,4 +66,16 @@ export function saveCameraState(state: SavedCameraState): void {
   } catch {
     /* ignore */
   }
+}
+
+let sessionCamera: { rig: RigKind; state: SavedCameraState } | null = null;
+
+/** Keep the last view across a same-rig scene rebuild (body size, axles, …). */
+export function rememberSessionCamera(rig: RigKind, state: SavedCameraState): void {
+  sessionCamera = { rig, state };
+}
+
+export function peekSessionCamera(rig: RigKind): SavedCameraState | null {
+  if (!sessionCamera || sessionCamera.rig !== rig) return null;
+  return sessionCamera.state;
 }

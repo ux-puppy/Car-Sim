@@ -9,6 +9,7 @@ import {
   applyChassisShellLook,
   createChassisFrameMaterial,
 } from './chassisFrameMaterial';
+import { createRoundedTyreGeometry } from './tyreSimMesh';
 
 type LinkKey = keyof RearLinkPoints;
 
@@ -102,16 +103,7 @@ export class RearSuspensionRenderer {
 
     const makeHub = () => {
       const g = new THREE.Group();
-      const tire = new THREE.Mesh(
-        new THREE.CylinderGeometry(
-          config.tire.radius,
-          config.tire.radius,
-          config.tire.width,
-          32,
-        ),
-        hubMat,
-      );
-      tire.rotation.z = Math.PI / 2;
+      const tire = new THREE.Mesh(createRoundedTyreGeometry(config.tire), hubMat);
       tire.castShadow = true;
       const spoke = new THREE.Mesh(
         new THREE.BoxGeometry(config.tire.width * 1.06, config.tire.radius * 0.9, 0.04),

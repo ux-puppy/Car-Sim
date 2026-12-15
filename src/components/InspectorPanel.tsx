@@ -25,14 +25,34 @@ interface Props {
 
 function tabOptions(rigKind: RigKind) {
   return [
-    { value: 'parameters' as const, label: 'Setup' },
+    {
+      value: 'parameters' as const,
+      label: 'Setup',
+      tooltip: 'Tyres, suspension, chassis, gearbox, and steering.',
+    },
     {
       value: 'road' as const,
       label: rigKind === 'freeRoam' ? 'Terrain' : 'Road',
+      tooltip:
+        rigKind === 'freeRoam'
+          ? '3D noise hills and extra surface layers for free roam.'
+          : 'Rolling-road belt speed and surface profile for the benches.',
     },
-    { value: 'telemetry' as const, label: 'Telemetry' },
-    { value: 'debug' as const, label: 'Debug' },
-    { value: 'performance' as const, label: 'Perf' },
+    {
+      value: 'telemetry' as const,
+      label: 'Telemetry',
+      tooltip: 'Live speeds, gear, wheel spin, and suspension numbers.',
+    },
+    {
+      value: 'debug' as const,
+      label: 'Debug',
+      tooltip: 'Overlay hardpoints, links, and force arrows in the view.',
+    },
+    {
+      value: 'performance' as const,
+      label: 'Perf',
+      tooltip: 'Physics rate, display cap, graphics, and chase camera.',
+    },
   ];
 }
 
@@ -47,7 +67,7 @@ export function InspectorPanel({
   );
 
   return (
-    <aside className="flex h-full min-h-0 w-80 shrink-0 flex-col border-l border-border bg-editor-shell">
+    <aside className="flex h-full min-h-0 w-full shrink-0 flex-col border-l border-border bg-editor-shell lg:w-96">
       <div className="shrink-0 p-3">
         <SegmentedControl
           options={tabOptions(rigKind)}

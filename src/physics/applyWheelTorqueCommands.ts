@@ -1,10 +1,10 @@
 import type { VehicleConfig } from './VehicleConfig';
 import type { WheelTorqueCommand } from './Drivetrain';
-import type { DoubleWishboneCorner } from './suspension/DoubleWishboneCorner';
+import type { IWheelCorner } from './suspension/WheelCorner';
 
 /** Drivetrain order: FL, FR, RL, RR — map via optional `commandOffset` (rear bench uses 2). */
 export function applyWheelTorqueCommands(
-  corners: readonly DoubleWishboneCorner[],
+  corners: readonly IWheelCorner[],
   commands: WheelTorqueCommand[],
   config: VehicleConfig,
   dt: number,

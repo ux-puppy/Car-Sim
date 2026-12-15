@@ -1,6 +1,6 @@
 import * as RAPIER from '@dimforge/rapier3d-compat';
 import * as THREE from 'three';
-import type { VehicleConfig } from '../VehicleConfig';
+import { tyreSimUsesCage, type VehicleConfig } from '../VehicleConfig';
 import {
   bodyRotationZRelativeToChassis,
   chassisLocalToWorld,
@@ -17,10 +17,12 @@ import {
   uprightCom,
   type FrontCornerHardpoints,
 } from './SuspensionGeometry';
-import { SpringDamper } from './SpringDamper';
+import { SpringDamper, type SpringDamperTelemetry } from './SpringDamper';
 import { applyBodyMass, STAGE1_MASSES } from './MassBudget';
 import { wheelCollisionGroups } from '../../utils/Constants';
-import { applyHubTorque, dampCoastWheelSpin } from '../HubDrive';
+import { applyHubTorque } from '../HubDrive';
+import { createTireContact } from '../tire/TireContact';
+import { tyreRoundCylinder } from '../tire/tyreShape';
 
 const WORLD_Z: Vec3 = { x: 0, y: 0, z: 1 };
 const WORLD_X: Vec3 = { x: 1, y: 0, z: 0 };
@@ -36,8 +38,6 @@ const _axleWorld = new THREE.Vector3();
 const _qChassis = new THREE.Quaternion();
 const _qHub = new THREE.Quaternion();
 const _hubForward = new THREE.Vector3();
-const _qCorr = new THREE.Quaternion();
-const _chassisUp = new THREE.Vector3();
 /** Arm hinge travel from the design pose (rad); keeps arms out of the over-centre toggle pose. */
 const ARM_TRAVEL_LIMIT = 0.5;
 const TIE_ROD_MASS = 1.5;
@@ -75,6 +75,11 @@ export interface CornerTelemetryState {
   steerAngleDeg: number;
   driveTorque: number;
   brakeTorque: number;
+  normalForce: number;
+  slipRatio: number;
+  slipAngleDeg: number;
+  longForce: number;
+  latForce: number;
 }
 
 export type CornerCoiloverAxis = 'front' | 'rear';
@@ -86,6 +91,10 @@ export class DoubleWishboneCorner {
   readonly lowerArm: RAPIER.RigidBody;
   readonly upright: RAPIER.RigidBody;
   readonly hub: RAPIER.RigidBody;
+  readonly tireContact = createTireContact();
+  wheelFrame(): RAPIER.RigidBody {
+    return this.upright;
+  }
   readonly tieRod: RAPIER.RigidBody;
   readonly coilover: SpringDamper;
   readonly motionRatio: number;
@@ -95,7 +104,11 @@ export class DoubleWishboneCorner {
   private world: RAPIER.World;
   private steerRefYawRad = 0;
   private linkPoints!: Record<keyof CornerLinkPoints, LocalPoint>;
-  private designPoses: { body: RAPIER.RigidBody; pos: Vec3 }[] = [];
+  private designPoses: {
+    body: RAPIER.RigidBody;
+    pos: Vec3;
+    rot: RAPIER.Rotation;
+  }[] = [];
   readonly telemetry: CornerTelemetryState = {
     upperArmAngleDeg: 0,
     lowerArmAngleDeg: 0,
@@ -111,6 +124,11 @@ export class DoubleWishboneCorner {
     steerAngleDeg: 0,
     driveTorque: 0,
     brakeTorque: 0,
+    normalForce: 0,
+    slipRatio: 0,
+    slipAngleDeg: 0,
+    longForce: 0,
+    latForce: 0,
   };
 
   constructor(
@@ -215,7 +233,12 @@ export class DoubleWishboneCorner {
     };
     for (const body of this.allDynamicBodies()) {
       const t = body.translation();
-      this.designPoses.push({ body, pos: { x: t.x, y: t.y, z: t.z } });
+      const r = body.rotation();
+      this.designPoses.push({
+        body,
+        pos: { x: t.x, y: t.y, z: t.z },
+        rot: { x: r.x, y: r.y, z: r.z, w: r.w },
+      });
     }
     const lt = this.lowerArm.translation();
     const lr = this.lowerArm.rotation();
@@ -253,6 +276,11 @@ export class DoubleWishboneCorner {
     this.steerRefYawRad = this.hubYawRadInChassis();
   }
 
+  /** Re-zero steer telemetry after a bench reset. */
+  recaptureSteerReference(): void {
+    this.captureSteerReference();
+  }
+
   private hubYawRadInChassis(): number {
     const cr = this.chassisBody.rotation();
     const hr = this.hub.rotation();
@@ -276,16 +304,17 @@ export class DoubleWishboneCorner {
   }
 
   private addWheelCollider(config: VehicleConfig): void {
-    const r = config.tire.radius;
-    const w = config.tire.width;
-    const border = 0.02;
+    const shape = tyreRoundCylinder(config.tire);
     const collider = RAPIER.ColliderDesc.roundCylinder(
-      w / 2,
-      Math.max(0.05, r - border),
-      border,
+      shape.halfHeight,
+      shape.radius,
+      shape.border,
     )
       .setDensity(0)
-      .setFriction(config.tire.frictionCoefficient)
+      .setFriction(0)
+      .setSensor(tyreSimUsesCage(config.tire.simModel))
+      .setActiveEvents(RAPIER.ActiveEvents.CONTACT_FORCE_EVENTS)
+      .setContactForceEventThreshold(0)
       .setRestitution(0.05)
       .setCollisionGroups(wheelCollisionGroups);
     const quat = new THREE.Quaternion().setFromAxisAngle(
@@ -396,6 +425,14 @@ export class DoubleWishboneCorner {
       : config.coiloverFront;
   }
 
+  get coiloverTelemetry(): SpringDamperTelemetry {
+    return this.coilover.telemetry;
+  }
+
+  setCoiloverRestLength(length: number): void {
+    this.coilover.setRestLength(length);
+  }
+
   applyCoilover(config: VehicleConfig): void {
     const params = this.coiloverParams(config);
     this.coilover.updateParams(params);
@@ -436,7 +473,7 @@ export class DoubleWishboneCorner {
    * Revolute joint keeps spin about the axle; tire contact can still leak off-axis rotation.
    * Project hub orientation onto twist-about-upright-X and keep only spin angular velocity.
    */
-  enforceHubSpinLock(options?: {
+  enforceHubSpinLock(_options?: {
     coasting?: boolean;
     config?: VehicleConfig;
     chassisLongitudinalSpeedMs?: number;
@@ -468,69 +505,6 @@ export class DoubleWishboneCorner {
         x: _axleWorld.x * spinOmega,
         y: _axleWorld.y * spinOmega,
         z: _axleWorld.z * spinOmega,
-      },
-      true,
-    );
-
-    if (
-      options?.coasting &&
-      options.config &&
-      options.chassisLongitudinalSpeedMs !== undefined
-    ) {
-      dampCoastWheelSpin(
-        this.hub,
-        _axleWorld,
-        options.config,
-        true,
-        options.chassisLongitudinalSpeedMs,
-      );
-    }
-  }
-
-  enforceMechanicalLimits(config: VehicleConfig): void {
-    this.coilover.enforceTravelLimits();
-    this.enforceSteerAngleLimit(config);
-  }
-
-  private enforceSteerAngleLimit(config: VehicleConfig): void {
-    const max = config.drivetrain.maxSteerAngle;
-    let yaw = this.hubYawRadInChassis() - this.steerRefYawRad;
-    if (Math.abs(yaw) > max) {
-      const clamped = Math.max(-max, Math.min(max, yaw));
-      const correction = clamped - yaw;
-      const cr = this.chassisBody.rotation();
-      _qChassis.set(cr.x, cr.y, cr.z, cr.w).normalize();
-      _chassisUp.set(0, 1, 0).applyQuaternion(_qChassis).normalize();
-      _qCorr.setFromAxisAngle(_chassisUp, correction);
-      const hr = this.hub.rotation();
-      _qHub.set(hr.x, hr.y, hr.z, hr.w).normalize();
-      _qHub.premultiply(_qCorr).normalize();
-      this.hub.setRotation(
-        { x: _qHub.x, y: _qHub.y, z: _qHub.z, w: _qHub.w },
-        true,
-      );
-      yaw = clamped;
-    }
-    this.dampSteerVelocityAtLimit(max, yaw);
-  }
-
-  private dampSteerVelocityAtLimit(max: number, yaw: number): void {
-    if (Math.abs(yaw) < max - 1e-5) return;
-    const cr = this.chassisBody.rotation();
-    _qChassis.set(cr.x, cr.y, cr.z, cr.w).normalize();
-    _chassisUp.set(0, 1, 0).applyQuaternion(_qChassis).normalize();
-    const av = this.hub.angvel();
-    const spinAboutUp =
-      av.x * _chassisUp.x + av.y * _chassisUp.y + av.z * _chassisUp.z;
-    const deepening =
-      (yaw >= max - 1e-5 && spinAboutUp > 0) ||
-      (yaw <= -max + 1e-5 && spinAboutUp < 0);
-    if (!deepening) return;
-    this.hub.setAngvel(
-      {
-        x: av.x - _chassisUp.x * spinAboutUp,
-        y: av.y - _chassisUp.y * spinAboutUp,
-        z: av.z - _chassisUp.z * spinAboutUp,
       },
       true,
     );
@@ -592,11 +566,12 @@ export class DoubleWishboneCorner {
 
   /** Restore every link to its design pose (chassis must already be back at its start pose). */
   resetPose(): void {
-    for (const { body, pos } of this.designPoses) {
+    for (const { body, pos, rot } of this.designPoses) {
       body.setTranslation(pos, true);
-      body.setRotation({ x: 0, y: 0, z: 0, w: 1 }, true);
+      body.setRotation(rot, true);
       body.setLinvel({ x: 0, y: 0, z: 0 }, true);
       body.setAngvel({ x: 0, y: 0, z: 0 }, true);
     }
+    this.captureSteerReference();
   }
 }

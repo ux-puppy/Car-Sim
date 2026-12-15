@@ -1,5 +1,6 @@
 import * as RAPIER from '@dimforge/rapier3d-compat';
-import { terrainCollisionGroups } from '../../utils/Constants';
+import { terrainCollisionGroups, type SurfaceType } from '../../utils/Constants';
+import { surfaceProps } from '../tire/surfaces';
 import { roadConfig } from './RoadConfig';
 import { ROAD_PERIOD, RoadProfile, type RoadParams } from './RoadProfile';
 
@@ -43,6 +44,7 @@ export class RollingRoad {
   private builtGeometryVersion = -1;
   private lastBuild = 0;
   private offset = 0;
+  private appliedSurface: SurfaceType | null = null;
   private readonly x: number;
   private readonly wheelZ: number;
   private readonly zStart: number;
@@ -103,13 +105,14 @@ export class RollingRoad {
     if (this.collider) this.world.removeCollider(this.collider, false);
     this.collider = this.world.createCollider(
       RAPIER.ColliderDesc.trimesh(verts, idx, RAPIER.TriMeshFlags.FIX_INTERNAL_EDGES)
-        .setFriction(1.0)
+        .setFriction(surfaceProps(params.surface).mu)
         .setCollisionGroups(terrainCollisionGroups),
       this.body,
     );
 
     this.vertices = verts;
     this.indices = idx;
+    this.appliedSurface = params.surface;
     this.builtGeometryVersion = roadConfig.geometryVersion;
     this.lastBuild = performance.now();
     this.version++;
@@ -122,6 +125,11 @@ export class RollingRoad {
       performance.now() - this.lastBuild > MIN_REBUILD_INTERVAL_MS
     ) {
       this.rebuild(params);
+    }
+
+    if (this.collider && this.appliedSurface !== params.surface) {
+      this.collider.setFriction(surfaceProps(params.surface).mu);
+      this.appliedSurface = params.surface;
     }
 
     const target = params.running ? params.speedKmh / 3.6 : 0;

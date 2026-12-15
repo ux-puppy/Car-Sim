@@ -7,10 +7,13 @@ import { bleedCoastChassisDrift } from './CoastChassis';
 import {
   chassisForwardSpeedMs,
   Drivetrain,
+  hubOmegasFromCorners,
   isCoasting,
 } from './Drivetrain';
 import { applyWheelTorqueCommands } from './applyWheelTorqueCommands';
-import { applyPostStepMechanicalLimits } from './mechanicalLimits/applyPostStepMechanicalLimits';
+import { terrainPlaneConfig } from './terrain/TerrainPlaneConfig';
+import { applyRigTires, stepPhysics } from './tire/applyCornerTire';
+import { isSimpleSuspension } from './suspension/createWheelCorner';
 import {
   assertBenchMass,
   stage4VehicleDynamicMass,
@@ -21,7 +24,8 @@ import type { SuspensionRig } from './SuspensionRig';
 import { fillVehicleTelemetry } from './BenchTelemetryFill';
 import type { ChassisTorsion } from './ChassisTorsion';
 import type { SteeringRack } from './SteeringRack';
-import type { DoubleWishboneCorner } from './suspension/DoubleWishboneCorner';
+import { applySimpleSteerFromRack } from './applySimpleSteerFromRack';
+import type { IWheelCorner } from './suspension/WheelCorner';
 import {
   buildVehicleAssembly,
   chassisBodyCenterYForWheelOnGround,
@@ -40,12 +44,7 @@ export class FreeRoamVehicle implements SuspensionRig {
   readonly rearChassis: RAPIER.RigidBody;
   readonly chassisStub: RAPIER.RigidBody;
   readonly torsion: ChassisTorsion;
-  readonly corners: [
-    DoubleWishboneCorner,
-    DoubleWishboneCorner,
-    DoubleWishboneCorner,
-    DoubleWishboneCorner,
-  ];
+  readonly corners: [IWheelCorner, IWheelCorner, IWheelCorner, IWheelCorner];
   readonly cornerLabels = ['FL', 'FR', 'RL', 'RR'] as const;
   readonly rearAxle = null;
   readonly steeringRack: SteeringRack;
@@ -62,6 +61,8 @@ export class FreeRoamVehicle implements SuspensionRig {
     handbrake: 0,
     reset: false,
     toggleReverse: false,
+    shiftUp: false,
+    shiftDown: false,
   };
   private drivingTelemetry = {
     throttle: 0,
@@ -69,6 +70,8 @@ export class FreeRoamVehicle implements SuspensionRig {
     brake: 0,
     handbrake: 0,
     gearForward: 1,
+    gearLabel: '1',
+    gearLimitKmh: 0,
     totalDriveTorque: 0,
   };
   private initialPoses = new Map<RAPIER.RigidBody, BodyPose>();
@@ -91,10 +94,12 @@ export class FreeRoamVehicle implements SuspensionRig {
       this.snapshotPose(body);
     }
 
-    assertBenchMass(
-      config.dimensions.totalMass,
-      stage4VehicleDynamicMass(),
-    );
+    if (!isSimpleSuspension()) {
+      assertBenchMass(
+        config.dimensions.totalMass,
+        stage4VehicleDynamicMass(),
+      );
+    }
   }
 
   private snapshotPose(body: RAPIER.RigidBody): void {
@@ -108,16 +113,14 @@ export class FreeRoamVehicle implements SuspensionRig {
 
   setDriverInput(input: VehicleInput): void {
     const pedals = normalizeVehicleInput(input);
-    if (pedals.toggleReverse) {
-      this.drivetrain.toggleReverse();
-    }
+    this.drivetrain.consumeShiftInput(pedals, this.config);
     this.driverInput = pedals;
     this.steeringRack.setSteerInput(pedals.steer);
     this.drivingTelemetry.throttle = pedals.throttle;
     this.drivingTelemetry.reverse = pedals.reverse;
     this.drivingTelemetry.brake = pedals.brake;
     this.drivingTelemetry.handbrake = pedals.handbrake;
-    this.drivingTelemetry.gearForward = this.drivetrain.forward;
+    this.writeGearTelemetry();
   }
 
   allDynamicBodies(): RAPIER.RigidBody[] {
@@ -142,20 +145,31 @@ export class FreeRoamVehicle implements SuspensionRig {
     }
 
     this.steeringRack.update(dt, this.config);
+    applySimpleSteerFromRack(this.steeringRack, this.corners, this.config);
     for (const corner of this.corners) {
       corner.applyCoilover(this.config);
     }
+    applyRigTires(
+      this.corners,
+      this.world,
+      this.config,
+      { x: 0, y: 0, z: 0 },
+      terrainPlaneConfig.params.surface,
+      dt,
+    );
 
     const cmds = this.drivetrain.computeWheelTorques(
       this.driverInput,
       this.config,
       this.frontChassis,
       this.rearChassis,
+      hubOmegasFromCorners(this.corners),
     );
     this.drivingTelemetry.totalDriveTorque = cmds.reduce(
       (s, c) => s + c.drive,
       0,
     );
+    this.writeGearTelemetry();
     applyWheelTorqueCommands(this.corners, cmds, this.config, dt);
 
     this.torsion.applyTorsionForces(
@@ -164,7 +178,7 @@ export class FreeRoamVehicle implements SuspensionRig {
       this.config,
     );
 
-    this.world.step();
+    stepPhysics(this.world);
 
     const coasting = isCoasting(this.driverInput);
     bleedCoastChassisDrift(
@@ -186,18 +200,8 @@ export class FreeRoamVehicle implements SuspensionRig {
               chassisLongitudinalSpeedMs: rearLong,
             }
           : undefined;
-      corner.enforceHubSpinLock(coastOpts);
-    }
-    applyPostStepMechanicalLimits({
-      config: this.config,
-      corners: this.corners,
-      steeringRack: this.steeringRack,
-      torsion: this.torsion,
-      frontChassis: this.frontChassis,
-      rearChassis: this.rearChassis,
-    });
-    for (let i = 0; i < this.corners.length; i++) {
-      this.corners[i].updateTelemetry();
+      corner.enforceHubSpinLock({ ...coastOpts, dt });
+      corner.updateTelemetry();
     }
     this.steeringRack.setWheelAngles(
       this.corners[0].telemetry.steerAngleDeg,
@@ -233,10 +237,10 @@ export class FreeRoamVehicle implements SuspensionRig {
     for (const body of this.allDynamicBodies()) {
       this.restorePose(body);
     }
-    for (const corner of this.corners) {
-      corner.resetPose();
-    }
     this.steeringRack.reset();
+    for (const corner of this.corners) {
+      corner.recaptureSteerReference();
+    }
     this.drivetrain.resetShiftState();
     this.driverInput = {
       throttle: 0,
@@ -246,6 +250,16 @@ export class FreeRoamVehicle implements SuspensionRig {
       handbrake: 0,
       reset: false,
       toggleReverse: false,
+      shiftUp: false,
+      shiftDown: false,
     };
+    this.writeGearTelemetry();
+  }
+
+  private writeGearTelemetry(): void {
+    const gear = this.drivetrain.describeGear(this.config);
+    this.drivingTelemetry.gearForward = gear.gearForward;
+    this.drivingTelemetry.gearLabel = gear.label;
+    this.drivingTelemetry.gearLimitKmh = gear.limitKmh;
   }
 }

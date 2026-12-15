@@ -1,7 +1,6 @@
 import * as THREE from 'three';
 
 const _q = new THREE.Quaternion();
-const _v = new THREE.Vector3();
 
 export function clamp(value: number, min: number, max: number): number {
   return Math.max(min, Math.min(max, value));
@@ -27,12 +26,7 @@ export function relativeTwistAngle(
 ): number {
   _q.set(qA.x, qA.y, qA.z, qA.w).invert();
   const qRel = new THREE.Quaternion(qB.x, qB.y, qB.z, qB.w).premultiply(_q);
-  _v.copy(axisLocalA).applyQuaternion(
-    new THREE.Quaternion(qA.x, qA.y, qA.z, qA.w),
-  );
-  const axisWorld = _v.normalize();
-  const sinHalf = axisWorld.x * qRel.x + axisWorld.y * qRel.y + axisWorld.z * qRel.z;
-  return 2 * Math.atan2(sinHalf, qRel.w);
+  return twistAngleFromRelQuat(qRel, axisLocalA);
 }
 
 export function twistAngleFromRelQuat(

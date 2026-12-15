@@ -1,25 +1,67 @@
 import { useSyncExternalStore } from 'react';
 import { scheduleInspectorPersist } from '../lib/inspectorSettings';
+import { bumpGeometryLayoutRevision } from '../physics/geometryLayoutRevision';
 
 export type QualityPreset = 'low' | 'balanced' | 'high' | 'ultra' | 'custom';
 
-export type PhysicsHz = 60 | 90 | 120 | 240;
-export type ShadowMapSize = 512 | 1024 | 2048;
+export type PhysicsHz = 60 | 90 | 120 | 240 | 360 | 480 | 720 | 1000;
+/** Fraction of realtime. 1 is realtime. */
+export type SimSpeed = 1 | 0.5 | 0.25 | 0.125 | 0.1;
+
+const SIM_SPEEDS: readonly SimSpeed[] = [1, 0.5, 0.25, 0.125, 0.1];
+
+function snapSimSpeed(value: number): SimSpeed {
+  if (!Number.isFinite(value)) return 1;
+  let best: SimSpeed = 1;
+  let bestDist = Infinity;
+  for (const speed of SIM_SPEEDS) {
+    const dist = Math.abs(speed - value);
+    if (dist < bestDist) {
+      best = speed;
+      bestDist = dist;
+    }
+  }
+  return best;
+}
+
+/** 0 leaves the display on the monitor refresh. */
+export type FpsCap = 0 | 30 | 60 | 120 | 144;
+export type ShadowMapSize = 512 | 1024 | 2048 | 4096;
+export type ShadowMapFilter = 'basic' | 'pcf' | 'pcfsoft' | 'vsm';
+export type SuspensionPhysicsMode = 'multibody' | 'simple';
 
 export interface SimulationSettingsParams {
   preset: QualityPreset;
+  /** Multibody: full linkage. Simple: prismatic strut, steer joint, and a spinning wheel. */
+  suspensionPhysics: SuspensionPhysicsMode;
   physicsHz: PhysicsHz;
+  /** 1 is realtime. Lower runs the world slower, with shorter steps so the real-time solver rate stays at physicsHz. */
+  timeScale: SimSpeed;
+  /** Display cap. 0 is unlimited. Physics rate is unchanged. */
+  fpsCap: FpsCap;
   maxPhysicsStepsPerFrame: number;
   /** Cap single-frame delta passed to the physics accumulator (seconds). */
   maxFrameDeltaSec: number;
   pixelRatioCap: number;
   shadowsEnabled: boolean;
   shadowMapSize: ShadowMapSize;
+  /** Filter used when sampling the shadow map. */
+  shadowFilter: ShadowMapFilter;
+  /** Depth bias. Negative pulls shadows toward the light (helps acne). */
+  shadowBias: number;
+  /** Extra bias along the surface normal (helps peter-panning vs acne). */
+  shadowNormalBias: number;
+  /** PCF / VSM blur radius in shadow-map texels. */
+  shadowRadius: number;
+  /** VSM blur tap count. Higher is softer and slower. */
+  shadowBlurSamples: number;
+  /** Half-size of the sun’s orthographic shadow volume, in metres. */
+  shadowFrustumM: number;
+  /** Keep the shadow volume centred on the chassis. */
+  shadowFollow: boolean;
   fogEnabled: boolean;
   telemetryIntervalMs: number;
   paused: boolean;
-  /** Post-step projection for rack, steer, coilover, and chassis twist. */
-  strictMechanicalLimits: boolean;
 }
 
 export interface SimulationRuntimeStats {
@@ -30,16 +72,25 @@ export interface SimulationRuntimeStats {
 
 export const SIMULATION_SETTINGS_DEFAULTS: SimulationSettingsParams = {
   preset: 'balanced',
+  suspensionPhysics: 'multibody',
   physicsHz: 120,
+  timeScale: 1,
+  fpsCap: 0,
   maxPhysicsStepsPerFrame: 8,
   maxFrameDeltaSec: 1 / 30,
   pixelRatioCap: 1.5,
   shadowsEnabled: true,
   shadowMapSize: 1024,
+  shadowFilter: 'pcfsoft',
+  shadowBias: -0.0005,
+  shadowNormalBias: 0.04,
+  shadowRadius: 1,
+  shadowBlurSamples: 8,
+  shadowFrustumM: 40,
+  shadowFollow: true,
   fogEnabled: true,
   telemetryIntervalMs: 50,
   paused: false,
-  strictMechanicalLimits: true,
 };
 
 const PRESET_PATCHES: Record<
@@ -47,44 +98,44 @@ const PRESET_PATCHES: Record<
   SimulationSettingsParams
 > = {
   low: {
+    ...SIMULATION_SETTINGS_DEFAULTS,
     preset: 'low',
     physicsHz: 60,
     maxPhysicsStepsPerFrame: 4,
-    maxFrameDeltaSec: 1 / 30,
     pixelRatioCap: 1,
     shadowsEnabled: false,
     shadowMapSize: 512,
+    shadowFilter: 'basic',
+    shadowFrustumM: 24,
+    shadowFollow: false,
     fogEnabled: false,
     telemetryIntervalMs: 100,
-    paused: false,
-    strictMechanicalLimits: true,
   },
   balanced: { ...SIMULATION_SETTINGS_DEFAULTS, preset: 'balanced' },
   high: {
+    ...SIMULATION_SETTINGS_DEFAULTS,
     preset: 'high',
     physicsHz: 120,
-    maxPhysicsStepsPerFrame: 8,
-    maxFrameDeltaSec: 1 / 30,
     pixelRatioCap: 2,
-    shadowsEnabled: true,
     shadowMapSize: 2048,
-    fogEnabled: true,
-    telemetryIntervalMs: 50,
-    paused: false,
-    strictMechanicalLimits: true,
+    shadowFilter: 'pcfsoft',
+    shadowFrustumM: 32,
+    shadowFollow: true,
   },
   ultra: {
+    ...SIMULATION_SETTINGS_DEFAULTS,
     preset: 'ultra',
     physicsHz: 240,
     maxPhysicsStepsPerFrame: 16,
     maxFrameDeltaSec: 1 / 60,
     pixelRatioCap: 2,
-    shadowsEnabled: true,
-    shadowMapSize: 2048,
-    fogEnabled: true,
+    shadowMapSize: 4096,
+    shadowFilter: 'vsm',
+    shadowRadius: 2,
+    shadowBlurSamples: 16,
+    shadowFrustumM: 24,
+    shadowFollow: true,
     telemetryIntervalMs: 33,
-    paused: false,
-    strictMechanicalLimits: true,
   },
 };
 
@@ -111,15 +162,29 @@ class SimulationSettingsStore {
     return this.stats;
   }
 
+  /** Simulated seconds advanced by one solver step. */
   get fixedTimestep(): number {
+    return this.data.timeScale / this.data.physicsHz;
+  }
+
+  /** Real seconds between solver steps. Stays at 1/physicsHz at every sim speed. */
+  get realTimestep(): number {
     return 1 / this.data.physicsHz;
   }
 
   set(patch: Partial<SimulationSettingsParams>, notifyPersist = true): void {
+    const prevSuspension = this.data.suspensionPhysics;
+    const timeScale = this.data.timeScale;
     if (patch.preset && patch.preset !== 'custom') {
-      this.data = { ...PRESET_PATCHES[patch.preset] };
+      this.data = { ...PRESET_PATCHES[patch.preset], timeScale };
     } else {
       this.data = { ...this.data, ...patch, preset: 'custom' };
+      if (patch.timeScale !== undefined) {
+        this.data.timeScale = snapSimSpeed(patch.timeScale);
+      }
+    }
+    if (this.data.suspensionPhysics !== prevSuspension) {
+      bumpGeometryLayoutRevision();
     }
     this.version++;
     this.settingsListeners.forEach((l) => l());
@@ -129,14 +194,17 @@ class SimulationSettingsStore {
   }
 
   applyPreset(preset: Exclude<QualityPreset, 'custom'>): void {
-    this.data = { ...PRESET_PATCHES[preset] };
+    const timeScale = this.data.timeScale;
+    this.data = { ...PRESET_PATCHES[preset], timeScale };
     this.version++;
     this.settingsListeners.forEach((l) => l());
     scheduleInspectorPersist({ simulation: { ...this.data } });
   }
 
   importParams(params: Partial<SimulationSettingsParams>): void {
-    this.data = { ...SIMULATION_SETTINGS_DEFAULTS, ...params };
+    const merged = { ...SIMULATION_SETTINGS_DEFAULTS, ...params };
+    merged.timeScale = snapSimSpeed(merged.timeScale);
+    this.data = merged;
     this.version++;
     this.settingsListeners.forEach((l) => l());
   }

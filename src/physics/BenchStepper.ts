@@ -22,21 +22,21 @@ export class BenchStepper {
   update(frameDelta: number): { alpha: number; steps: number } {
     const { maxFrameDeltaSec, maxPhysicsStepsPerFrame } =
       simulationSettings.params;
-    const fixedTimestep = simulationSettings.fixedTimestep;
-    this.physicsWorld.world.timestep = fixedTimestep;
+    const realStep = simulationSettings.realTimestep;
+    const simStep = simulationSettings.fixedTimestep;
+    this.physicsWorld.world.timestep = simStep;
     const dt = Math.min(frameDelta, maxFrameDeltaSec);
     this.accumulator += dt;
     let steps = 0;
     while (
-      this.accumulator >= fixedTimestep &&
+      this.accumulator >= realStep &&
       steps < maxPhysicsStepsPerFrame
     ) {
-      this.bench.fixedUpdate(fixedTimestep, this.telemetry);
-      this.accumulator -= fixedTimestep;
+      this.bench.fixedUpdate(simStep, this.telemetry);
+      this.accumulator -= realStep;
       steps++;
     }
-    const alpha =
-      fixedTimestep > 0 ? this.accumulator / fixedTimestep : 0;
+    const alpha = realStep > 0 ? this.accumulator / realStep : 0;
     return { alpha, steps };
   }
 }

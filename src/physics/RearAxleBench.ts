@@ -1,7 +1,8 @@
 import * as RAPIER from '@dimforge/rapier3d-compat';
 import type { PhysicsWorld } from './PhysicsWorld';
 import type { VehicleConfig } from './VehicleConfig';
-import { DoubleWishboneCorner } from './suspension/DoubleWishboneCorner';
+import { createWheelCorner, isSimpleSuspension } from './suspension/createWheelCorner';
+import type { IWheelCorner } from './suspension/WheelCorner';
 import {
   mirrorFrontHardpoints,
   validateGeometry,
@@ -26,10 +27,12 @@ import type { VehicleInput } from '../input/InputController';
 import {
   Drivetrain,
   chassisForwardSpeedMs,
+  hubOmegasFromCorners,
   isCoasting,
 } from './Drivetrain';
 import { applyWheelTorqueCommands } from './applyWheelTorqueCommands';
-import { applyPostStepMechanicalLimits } from './mechanicalLimits/applyPostStepMechanicalLimits';
+import { roadConfig } from './road/RoadConfig';
+import { applyRigTires, stepPhysics } from './tire/applyCornerTire';
 
 const WORLD_Z = { x: 0, y: 0, z: 1 };
 const GRAVITY_N = 9.81;
@@ -47,7 +50,7 @@ export class RearAxleBench implements SuspensionRig {
   readonly rigAnchor: RAPIER.RigidBody;
   readonly heaveCarrier: RAPIER.RigidBody;
   readonly chassisStub: RAPIER.RigidBody;
-  readonly corners: DoubleWishboneCorner[];
+  readonly corners: IWheelCorner[];
   readonly cornerLabels = ['Rear left', 'Rear right'] as const;
   readonly rearAxle = null;
   readonly frontChassis = null;
@@ -68,6 +71,8 @@ export class RearAxleBench implements SuspensionRig {
     handbrake: 0,
     reset: false,
     toggleReverse: false,
+    shiftUp: false,
+    shiftDown: false,
   };
 
   constructor(physicsWorld: PhysicsWorld, config: VehicleConfig) {
@@ -148,21 +153,15 @@ export class RearAxleBench implements SuspensionRig {
     );
     roll.setContactsEnabled(false);
 
-    const cornerLeft = new DoubleWishboneCorner(
-      this.world,
-      this.chassisStub,
-      config,
-      leftHp,
-      undefined,
-      'rear',
-    );
-    const cornerRight = new DoubleWishboneCorner(
+    const cornerLeft = createWheelCorner(this.world, this.chassisStub, config, leftHp, {
+      coiloverAxis: 'rear',
+    });
+    const cornerRight = createWheelCorner(
       this.world,
       this.chassisStub,
       config,
       mirrorFrontHardpoints(leftHp),
-      undefined,
-      'rear',
+      { coiloverAxis: 'rear' },
     );
     this.corners = [cornerLeft, cornerRight];
 
@@ -175,8 +174,8 @@ export class RearAxleBench implements SuspensionRig {
       rearMr,
       config.coiloverRear.springStiffness,
     );
-    cornerLeft.coilover.setRestLength(rearRest);
-    cornerRight.coilover.setRestLength(rearRest);
+    cornerLeft.setCoiloverRestLength(rearRest);
+    cornerRight.setCoiloverRestLength(rearRest);
 
     const hubL = cornerLeft.hub.translation();
     const hubR = cornerRight.hub.translation();
@@ -189,7 +188,9 @@ export class RearAxleBench implements SuspensionRig {
       STAGE3_MASSES.chassisStub +
       STAGE3_MASSES.heaveCarrier +
       unsprungPerCorner * 2;
-    assertBenchMass(expected, expected);
+    if (!isSimpleSuspension()) {
+      assertBenchMass(expected, expected);
+    }
   }
 
   allDynamicBodies(): RAPIER.RigidBody[] {
@@ -212,9 +213,7 @@ export class RearAxleBench implements SuspensionRig {
   }
 
   setDriverInput(input: VehicleInput): void {
-    if (input.toggleReverse) {
-      this.drivetrain.toggleReverse();
-    }
+    this.drivetrain.consumeShiftInput(input, this.config);
     this.driverInput = input;
   }
 
@@ -231,10 +230,20 @@ export class RearAxleBench implements SuspensionRig {
     for (const corner of this.corners) {
       corner.applyCoilover(this.config);
     }
+    applyRigTires(
+      this.corners,
+      this.world,
+      this.config,
+      { x: 0, y: 0, z: -(this.roads[0]?.speed ?? 0) },
+      roadConfig.params.surface,
+      dt,
+    );
     const cmds = this.drivetrain.computeWheelTorques(
       this.driverInput,
       this.config,
       this.chassisStub,
+      null,
+      hubOmegasFromCorners(this.corners, 2),
     );
     applyWheelTorqueCommands(
       this.corners,
@@ -243,7 +252,7 @@ export class RearAxleBench implements SuspensionRig {
       dt,
       2,
     );
-    this.world.step();
+    stepPhysics(this.world);
 
     const coasting = isCoasting(this.driverInput);
     const longSpeed = chassisForwardSpeedMs(this.chassisStub);
@@ -252,13 +261,8 @@ export class RearAxleBench implements SuspensionRig {
         coasting,
         config: this.config,
         chassisLongitudinalSpeedMs: longSpeed,
+        dt,
       });
-    }
-    applyPostStepMechanicalLimits({
-      config: this.config,
-      corners: this.corners,
-    });
-    for (const corner of this.corners) {
       corner.updateTelemetry();
     }
 
@@ -276,6 +280,7 @@ export class RearAxleBench implements SuspensionRig {
   }
 
   reset(): void {
+    this.drivetrain.resetShiftState();
     this.heaveCarrier.setTranslation({ x: 0, y: this.startY, z: 0 }, true);
     this.heaveCarrier.setRotation({ x: 0, y: 0, z: 0, w: 1 }, true);
     this.heaveCarrier.setLinvel({ x: 0, y: 0, z: 0 }, true);

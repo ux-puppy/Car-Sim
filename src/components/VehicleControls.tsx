@@ -1,6 +1,7 @@
 import { ArrowCounterClockwise, Pause, Play } from '@phosphor-icons/react';
 import { Button } from './ui/Button';
 import { SliderControl } from './ui/slider-control';
+import { ControlTooltip } from './ui/tooltip';
 import { roadConfig, useRoadParams } from '../physics/road/RoadConfig';
 import type { RigKind } from '../physics/SuspensionRig';
 
@@ -12,30 +13,25 @@ interface Props {
   onReset: () => void;
 }
 
+const FREE_ROAM_KEYS = [
+  ['W / S', 'Throttle / reverse'],
+  ['A / D', 'Steer'],
+  ['Space', 'Brake'],
+  ['Q / E', 'Shift down / up'],
+  ['R', 'Reverse gear'],
+  ['Backspace', 'Reset vehicle'],
+] as const;
+
 function FreeRoamKeyMap() {
   return (
-  <dl className="mb-3 grid gap-1 text-xs sm:grid-cols-2">
-    <div className="flex justify-between gap-2">
-      <dt className="text-muted-foreground">W / S</dt>
-      <dd className="font-medium">Throttle / reverse</dd>
-    </div>
-    <div className="flex justify-between gap-2">
-      <dt className="text-muted-foreground">A / D</dt>
-      <dd className="font-medium">Steer</dd>
-    </div>
-    <div className="flex justify-between gap-2">
-      <dt className="text-muted-foreground">Space</dt>
-      <dd className="font-medium">Hold to brake (all wheels)</dd>
-    </div>
-    <div className="flex justify-between gap-2">
-      <dt className="text-muted-foreground">R</dt>
-      <dd className="font-medium">Gear indicator (W/S stay forward/back)</dd>
-    </div>
-    <div className="flex justify-between gap-2 sm:col-span-2">
-      <dt className="text-muted-foreground">Backspace</dt>
-      <dd className="font-medium">Reset vehicle</dd>
-    </div>
-  </dl>
+    <ul className="mb-3 flex flex-wrap gap-x-4 gap-y-1.5 text-xs">
+      {FREE_ROAM_KEYS.map(([key, action]) => (
+        <li key={key} className="flex items-baseline gap-1.5">
+          <kbd className="font-mono text-muted-foreground">{key}</kbd>
+          <span className="font-medium">{action}</span>
+        </li>
+      ))}
+    </ul>
   );
 }
 
@@ -53,13 +49,15 @@ export function VehicleControls({
       <div className="shrink-0 border-t border-border bg-editor-shell px-4 py-3">
         <p className="mb-3 text-xs text-muted-foreground">
           Drive on the procedural terrain plane. Use the Terrain tab to shape the
-          full surface (same controls as the rolling road). Grip uses contact friction only.
+          full surface (same controls as the rolling road). Grip comes from the tyre slip model and the surface.
         </p>
         <FreeRoamKeyMap />
-        <Button size="sm" variant="outline" onClick={onReset}>
-          <ArrowCounterClockwise size={16} weight="bold" className="mr-1.5" />
-          Reset vehicle
-        </Button>
+        <ControlTooltip content="Put the car back at the origin, first gear, wheels stopped.">
+          <Button size="sm" variant="outline" onClick={onReset}>
+            <ArrowCounterClockwise size={16} weight="bold" className="mr-1.5" />
+            Reset vehicle
+          </Button>
+        </ControlTooltip>
       </div>
     );
   }
@@ -81,6 +79,7 @@ export function VehicleControls({
           <SliderControl
             key={roadLabels[i] ?? i}
             label={`Road height (${roadLabels[i] ?? i + 1})`}
+            tooltip="Raise this belt under the tyre to load that corner. Useful for roll and twist tests."
             value={h}
             min={0}
             max={0.4}
@@ -90,6 +89,7 @@ export function VehicleControls({
         ))}
         <SliderControl
           label="Road speed (km/h)"
+          tooltip="Target belt speed under the tyre. Start the road to make it move."
           value={road.speedKmh}
           min={0}
           max={160}
@@ -98,22 +98,26 @@ export function VehicleControls({
         />
       </div>
       <div className="flex gap-2">
-        <Button
-          size="sm"
-          variant={road.running ? 'outline' : 'default'}
-          onClick={() => roadConfig.set({ running: !road.running })}
-        >
-          {road.running ? (
-            <Pause size={16} weight="bold" className="mr-1.5" />
-          ) : (
-            <Play size={16} weight="bold" className="mr-1.5" />
-          )}
-          {road.running ? 'Stop road' : 'Start road'}
-        </Button>
-        <Button size="sm" variant="outline" onClick={onReset}>
-          <ArrowCounterClockwise size={16} weight="bold" className="mr-1.5" />
-          Reset bench
-        </Button>
+        <ControlTooltip content="Slide the rolling belt under the tyre along its rolling direction.">
+          <Button
+            size="sm"
+            variant={road.running ? 'outline' : 'default'}
+            onClick={() => roadConfig.set({ running: !road.running })}
+          >
+            {road.running ? (
+              <Pause size={16} weight="bold" className="mr-1.5" />
+            ) : (
+              <Play size={16} weight="bold" className="mr-1.5" />
+            )}
+            {road.running ? 'Stop road' : 'Start road'}
+          </Button>
+        </ControlTooltip>
+        <ControlTooltip content="Zero pose, speeds, and belt motion for this bench.">
+          <Button size="sm" variant="outline" onClick={onReset}>
+            <ArrowCounterClockwise size={16} weight="bold" className="mr-1.5" />
+            Reset bench
+          </Button>
+        </ControlTooltip>
       </div>
     </div>
   );

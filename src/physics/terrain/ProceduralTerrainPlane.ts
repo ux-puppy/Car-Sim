@@ -1,6 +1,7 @@
 import * as RAPIER from '@dimforge/rapier3d-compat';
 import * as THREE from 'three';
-import { SURFACE_FRICTION, terrainCollisionGroups } from '../../utils/Constants';
+import { terrainCollisionGroups } from '../../utils/Constants';
+import { surfaceProps } from '../tire/surfaces';
 import { RoadProfile, type RoadParams } from '../road/RoadProfile';
 import { roadConfig } from '../road/RoadConfig';
 import { terrainPlaneConfig } from './TerrainPlaneConfig';
@@ -41,13 +42,83 @@ export interface TerrainMeshBuffers {
   halfExtentM: number;
 }
 
+function hash3(ix: number, iy: number, iz: number): number {
+  let n = Math.imul(ix, 374761393) + Math.imul(iy, 668265263) + Math.imul(iz, 1440676087);
+  n = Math.imul(n ^ (n >>> 13), 1274126177);
+  return ((n ^ (n >>> 16)) >>> 0) / 4294967296;
+}
+
+/** Trilinear value noise in [-1, 1]. */
+function valueNoise3(x: number, y: number, z: number): number {
+  const x0 = Math.floor(x);
+  const y0 = Math.floor(y);
+  const z0 = Math.floor(z);
+  const tx = x - x0;
+  const ty = y - y0;
+  const tz = z - z0;
+  const sx = tx * tx * (3 - 2 * tx);
+  const sy = ty * ty * (3 - 2 * ty);
+  const sz = tz * tz * (3 - 2 * tz);
+  let sum = 0;
+  for (let dz = 0; dz <= 1; dz++) {
+    for (let dy = 0; dy <= 1; dy++) {
+      for (let dx = 0; dx <= 1; dx++) {
+        const wx = dx ? sx : 1 - sx;
+        const wy = dy ? sy : 1 - sy;
+        const wz = dz ? sz : 1 - sz;
+        sum += wx * wy * wz * hash3(x0 + dx, y0 + dy, z0 + dz);
+      }
+    }
+  }
+  return sum * 2 - 1;
+}
+
+function smooth01(t: number): number {
+  const c = Math.max(0, Math.min(1, t));
+  return c * c * (3 - 2 * c);
+}
+
+/** Fractal 3D noise height in metres. 0 inside the flat pad, full amplitude outside it. */
+export function terrainNoiseHeight(
+  x: number,
+  z: number,
+  seed: number,
+  plane: TerrainPlaneParams,
+): number {
+  const feature = Math.max(1, plane.noiseFeatureSizeM);
+  const octaves = Math.max(1, Math.min(8, Math.round(plane.noiseOctaves)));
+  const layer = plane.noiseLayer + seed * 0.017;
+  const warpCells = plane.noiseWarpM / feature;
+  let sampleX = x / feature;
+  let sampleZ = z / feature;
+  if (warpCells > 0) {
+    sampleX += valueNoise3(sampleX * 0.35, layer, sampleZ * 0.35) * warpCells;
+    sampleZ += valueNoise3(sampleX * 0.35 + 19.2, layer + 3.1, sampleZ * 0.35) * warpCells;
+  }
+  let amplitude = 1;
+  let frequency = 1;
+  let sum = 0;
+  let norm = 0;
+  for (let octave = 0; octave < octaves; octave++) {
+    sum += amplitude * valueNoise3(sampleX * frequency, layer, sampleZ * frequency);
+    norm += amplitude;
+    amplitude *= plane.noisePersistence;
+    frequency *= Math.max(1.01, plane.noiseLacunarity);
+  }
+  const noise = norm > 0 ? sum / norm : 0;
+  const pad = plane.flatPadRadiusM;
+  const blend = pad > 0 ? smooth01(Math.hypot(x, z) / pad) : 1;
+  return noise * plane.noiseAmplitudeM * blend;
+}
+
 /** Shared visual + physics mesh for the terrain square. */
 export function buildTerrainMeshBuffers(
   roadParams: RoadParams,
-  halfExtentM: number,
-  subdivisions: number,
+  plane: TerrainPlaneParams,
 ): TerrainMeshBuffers {
   const profile = new RoadProfile(roadParams);
+  const halfExtentM = plane.halfExtentM;
+  const subdivisions = plane.meshSubdivisions;
   const nrows = Math.max(8, Math.min(256, subdivisions));
   const ncols = nrows;
   const stride = nrows + 1;
@@ -63,7 +134,8 @@ export function buildTerrainMeshBuffers(
       const x = (row / nrows - 0.5) * span;
       const z = (col / ncols - 0.5) * span;
       const lateral = Math.max(-1, Math.min(1, x * invHalf));
-      const h = profile.height(lateral, z);
+      const features = profile.heightWith(lateral, z, { centre: 0, side: 0 });
+      const h = terrainNoiseHeight(x, z, roadParams.seed, plane) + features;
       const vi = (col * stride + row) * 3;
       const ui = (col * stride + row) * 2;
       vertices[vi] = x;
@@ -101,7 +173,11 @@ export function buildTerrainHeightGrid(
   halfExtentM: number,
   subdivisions: number,
 ): TerrainHeightGrid {
-  const mesh = buildTerrainMeshBuffers(roadParams, halfExtentM, subdivisions);
+  const mesh = buildTerrainMeshBuffers(roadParams, {
+    ...terrainPlaneConfig.params,
+    halfExtentM,
+    meshSubdivisions: subdivisions,
+  });
   const stride = mesh.nrows + 1;
   const heights = new Float32Array((mesh.nrows + 1) * (mesh.ncols + 1));
   for (let col = 0; col <= mesh.ncols; col++) {
@@ -195,12 +271,8 @@ export class ProceduralTerrainPlaneRuntime {
       this.mesh = null;
     }
 
-    const buffers = buildTerrainMeshBuffers(
-      roadParams,
-      plane.halfExtentM,
-      plane.meshSubdivisions,
-    );
-    const friction = SURFACE_FRICTION[plane.surface] ?? 1;
+    const buffers = buildTerrainMeshBuffers(roadParams, plane);
+    const friction = surfaceProps(plane.surface).mu;
 
     const body = this.world.createRigidBody(RAPIER.RigidBodyDesc.fixed());
     this.world.createCollider(

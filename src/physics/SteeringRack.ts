@@ -1,6 +1,12 @@
 import * as RAPIER from '@dimforge/rapier3d-compat';
-import * as THREE from 'three';
 import { clamp, degToRad, lerp } from '../utils/MathUtils';
+
+const STEER_INPUT_REF_RAD = degToRad(30);
+
+/** Physical rack stroke (m). Kept separate from `maxSteerAngle`, which only scales driver input. */
+export function effectiveRackTravelM(config: VehicleConfig): number {
+  return config.steering.rackTravel;
+}
 import type { VehicleConfig } from './VehicleConfig';
 import {
   chassisLocalToWorld,
@@ -9,18 +15,7 @@ import {
   type Vec3,
 } from './suspension/JointHelpers';
 
-/** Rack travel at full input when `maxSteerAngle` matches factory reference (30°). */
-const RACK_TRAVEL_REF_STEER_RAD = degToRad(30);
-
-export function effectiveRackTravelM(config: VehicleConfig): number {
-  const scale = config.drivetrain.maxSteerAngle / RACK_TRAVEL_REF_STEER_RAD;
-  return config.steering.rackTravel * clamp(scale, 0.35, 2.5);
-}
-
 const WORLD_X: Vec3 = { x: 1, y: 0, z: 0 };
-const _slideAxis = new THREE.Vector3();
-const _rackVel = new THREE.Vector3();
-const _qChassisSlide = new THREE.Quaternion();
 
 export interface SteeringTelemetry {
   steerInput: number;
@@ -114,7 +109,12 @@ export class SteeringRack {
   update(dt: number, config: VehicleConfig): void {
     const travel = effectiveRackTravelM(config);
     const sens = config.drivetrain.steeringSensitivity;
-    const targetNorm = clamp(this.steerInput * sens, -1, 1);
+    const steerGain = clamp(
+      config.drivetrain.maxSteerAngle / STEER_INPUT_REF_RAD,
+      0.5,
+      1.25,
+    );
+    const targetNorm = clamp(this.steerInput * sens * steerGain, -1, 1);
     const targetPos = targetNorm * travel;
     const rate = config.steering.steerRate;
     const alpha = clamp(rate * dt, 0, 1);
@@ -138,52 +138,6 @@ export class SteeringRack {
       rightSteerAngleDeg: this.telemetry.rightSteerAngleDeg,
       ackermannDeg: this.telemetry.ackermannDeg,
     };
-  }
-
-  /** Post-step hard clamp for rack travel and slide velocity. */
-  enforceMechanicalLimits(config: VehicleConfig): void {
-    const travel = effectiveRackTravelM(config);
-    const offsetM = this.rackOffsetAlongXmm() / 1000;
-    const clamped = clamp(offsetM, -travel, travel);
-
-    this.smoothedPosition = clamp(this.smoothedPosition, -travel, travel);
-
-    if (Math.abs(offsetM - clamped) > 1e-6) {
-      const ct = this.chassisBody.translation();
-      const cr = this.chassisBody.rotation();
-      const targetLocal = {
-        x: this.anchorChassisLocal.x + clamped,
-        y: this.anchorChassisLocal.y,
-        z: this.anchorChassisLocal.z,
-      };
-      const targetWorld = chassisLocalToWorld(
-        { x: ct.x, y: ct.y, z: ct.z },
-        cr,
-        targetLocal,
-      );
-      this.body.setTranslation(targetWorld, true);
-    }
-
-    this.dampSlideVelocityIntoStop(travel, clamped);
-  }
-
-  private dampSlideVelocityIntoStop(travel: number, offsetM: number): void {
-    const cr = this.chassisBody.rotation();
-    _qChassisSlide.set(cr.x, cr.y, cr.z, cr.w).normalize();
-    _slideAxis.set(WORLD_X.x, WORLD_X.y, WORLD_X.z).applyQuaternion(_qChassisSlide).normalize();
-
-    const lv = this.body.linvel();
-    _rackVel.set(lv.x, lv.y, lv.z);
-    const slideSpeed = _rackVel.dot(_slideAxis);
-    const atMin = offsetM <= -travel + 1e-5 && slideSpeed < 0;
-    const atMax = offsetM >= travel - 1e-5 && slideSpeed > 0;
-    if (!atMin && !atMax) return;
-
-    _rackVel.addScaledVector(_slideAxis, -slideSpeed);
-    this.body.setLinvel(
-      { x: _rackVel.x, y: _rackVel.y, z: _rackVel.z },
-      true,
-    );
   }
 
   /** Rack lateral offset along chassis +X (mm). */
@@ -220,7 +174,14 @@ export class SteeringRack {
     this.steerInput = 0;
     this.smoothedPosition = 0;
     this.smoothedInputNorm = 0;
-    this.body.setTranslation(this.initialWorldPos, true);
+    const ct = this.chassisBody.translation();
+    const cr = this.chassisBody.rotation();
+    const worldPos = chassisLocalToWorld(
+      { x: ct.x, y: ct.y, z: ct.z },
+      cr,
+      this.anchorChassisLocal,
+    );
+    this.body.setTranslation(worldPos, true);
     this.body.setRotation({ x: 0, y: 0, z: 0, w: 1 }, true);
     this.body.setLinvel({ x: 0, y: 0, z: 0 }, true);
     this.body.setAngvel({ x: 0, y: 0, z: 0 }, true);

@@ -9,6 +9,7 @@ import { BenchStepper } from '../physics/BenchStepper';
 import { TelemetryBuffer, type TelemetrySnapshot } from '../telemetry/Telemetry';
 import { vehicleConfig } from '../physics/VehicleConfig';
 import { SuspensionRenderer } from '../rendering/SuspensionRenderer';
+import { loadTyrePrototype } from '../rendering/tyreVisual';
 import { ChassisRenderer } from '../rendering/ChassisRenderer';
 import { RoadRenderer } from '../rendering/RoadRenderer';
 import { roadConfig } from '../physics/road/RoadConfig';
@@ -21,6 +22,8 @@ import {
 import * as THREE from 'three';
 import {
   loadSavedCameraState,
+  peekSessionCamera,
+  rememberSessionCamera,
   saveCameraState,
 } from '../rendering/CameraStorage';
 import { inputController } from '../input/globalInput';
@@ -29,10 +32,16 @@ import {
   subscribeGeometryLayoutRevision,
 } from '../physics/geometryLayoutRevision';
 import { simulationSettings } from '../simulation/SimulationSettings';
+import { chaseCameraConfig, type ChaseCameraParams } from '../rendering/CameraConfig';
+import {
+  readInspectorSettings,
+  scheduleInspectorPersist,
+  type PersistedCameraMode,
+} from '../lib/inspectorSettings';
 
 export interface CameraSettings {
   linkPivotToBody: boolean;
-  mode: 'follow' | 'orbit';
+  mode: 'follow' | 'orbit' | 'chase';
 }
 
 export interface SimulationApi {
@@ -40,7 +49,7 @@ export interface SimulationApi {
   setRoadHeight: (index: number, h: number) => void;
   getRoadHeights: () => number[];
   getRigKind: () => RigKind;
-  setCameraMode: (mode: 'follow' | 'orbit') => void;
+  setCameraMode: (mode: 'follow' | 'orbit' | 'chase') => void;
   resetCamera: () => void;
   setLinkPivotToBody: (linked: boolean) => void;
   saveCameraNow: () => void;
@@ -54,6 +63,32 @@ interface Props {
   persistCamera: boolean;
   onTelemetry: (snap: TelemetrySnapshot) => void;
   onReady: (api: SimulationApi) => void;
+}
+
+function hubForFocus(
+  rig: SuspensionRig,
+  focus: ChaseCameraParams['wheelFocus'],
+): THREE.Vector3 | null {
+  if (focus === 'chassis') return null;
+  const want =
+    focus === 'FL'
+      ? 'front left'
+      : focus === 'FR'
+        ? 'front right'
+        : focus === 'RL'
+          ? 'rear left'
+          : 'rear right';
+  const index = rig.cornerLabels.findIndex((label) => {
+    const text = label.toLowerCase();
+    return text === focus.toLowerCase() || text.includes(want);
+  });
+  const corner = index >= 0 ? rig.corners[index] : undefined;
+  if (!corner) return null;
+  const t = corner.hub.translation();
+  if (!Number.isFinite(t.x) || !Number.isFinite(t.y) || !Number.isFinite(t.z)) {
+    return null;
+  }
+  return new THREE.Vector3(t.x, t.y, t.z);
 }
 
 export function SimulationViewport({
@@ -112,17 +147,21 @@ export function SimulationViewport({
     const initKind = rigKind;
     let raf = 0;
     let disposed = false;
+    let liveCamera: SimCamera | null = null;
+    let cameraReady = false;
     setLoading(true);
     setError(null);
 
     const run = async () => {
       try {
         await initRapier();
+        const tyrePrototype = await loadTyrePrototype();
         if (disposed) return;
 
         const simScene = new SimScene(canvas);
         simScene.applySettings(simulationSettings.params);
         const camera = new SimCamera();
+        liveCamera = camera;
         camera.mode = 'orbit';
 
         const physicsWorld = new PhysicsWorld();
@@ -157,14 +196,22 @@ export function SimulationViewport({
           : null;
         const suspensionRenderer =
           !isRear && !isFull && cornerCount > 0
-            ? new SuspensionRenderer(vehicleConfig, cornerCount)
+            ? new SuspensionRenderer(vehicleConfig, cornerCount, {
+                tyrePrototype,
+              })
             : null;
         const frontSuspensionRenderer = isFull
-          ? new SuspensionRenderer(vehicleConfig, 2, { drawStub: false })
+          ? new SuspensionRenderer(vehicleConfig, 2, {
+              drawStub: false,
+              tyrePrototype,
+            })
           : null;
         const rearSuspensionRenderer =
           isRear || isFull
-            ? new SuspensionRenderer(vehicleConfig, 2, { drawStub: !isRear })
+            ? new SuspensionRenderer(vehicleConfig, 2, {
+                drawStub: isRear,
+                tyrePrototype,
+              })
             : null;
 
         if (chassisRenderer) simScene.scene.add(chassisRenderer.root);
@@ -240,22 +287,38 @@ export function SimulationViewport({
         const stubPos = bench.chassisStub.translation();
         camera.reset(new THREE.Vector3(stubPos.x, stubPos.y, stubPos.z));
         camera.linkPivotToBody = cameraLinkRef.current;
-        if (persistCameraRef.current) {
+        const sessionView = peekSessionCamera(initKind);
+        if (sessionView) {
+          camera.applyState(sessionView);
+        } else if (persistCameraRef.current) {
           const saved = loadSavedCameraState();
           if (saved) {
             camera.applyState(saved);
           }
         }
+        const savedMode = readInspectorSettings()?.cameraMode;
+        if (!sessionView && savedMode) {
+          camera.mode = savedMode;
+          if (camera.mode === 'follow' && !camera.linkPivotToBody) camera.mode = 'orbit';
+          if (camera.mode === 'chase') camera.armChase();
+        }
+        camera.snapToTarget();
+        cameraReady = true;
 
         const chassisFollow = () => {
           const t = bench.chassisStub.translation();
           return new THREE.Vector3(t.x, t.y, t.z);
         };
 
+        const persistMode = (mode: PersistedCameraMode) => {
+          scheduleInspectorPersist({ cameraMode: mode });
+        };
+
         const persistIfEnabled = () => {
           if (persistCameraRef.current) {
             saveCameraState(camera.captureState());
           }
+          persistMode(camera.mode);
         };
 
         const setLinkPivotToBody = (linked: boolean) => {
@@ -301,6 +364,7 @@ export function SimulationViewport({
             if (mode === 'follow' && !camera.linkPivotToBody) {
               camera.mode = 'orbit';
             }
+            if (camera.mode === 'chase') camera.armChase();
             persistIfEnabled();
           },
           resetCamera: () => {
@@ -345,7 +409,7 @@ export function SimulationViewport({
         };
 
         const beginBlenderNav = (e: PointerEvent, mode: PointerDragMode) => {
-          camera.mode = 'orbit';
+          if (camera.mode !== 'chase') camera.mode = 'orbit';
           pointer.mode = mode;
           pointer.lastX = e.clientX;
           pointer.lastY = e.clientY;
@@ -355,6 +419,11 @@ export function SimulationViewport({
 
         const onWheel = (e: WheelEvent) => {
           e.preventDefault();
+          if (camera.mode === 'chase') {
+            camera.adjustChaseDistance(e.deltaY);
+            persistIfEnabled();
+            return;
+          }
           camera.mode = 'orbit';
           const rect = canvas.getBoundingClientRect();
           const w = Math.max(1, rect.width);
@@ -372,6 +441,7 @@ export function SimulationViewport({
           if (!middle && !altEmulate) return;
 
           e.preventDefault();
+          if (camera.mode !== 'chase') persistMode('orbit');
           if (e.shiftKey) beginBlenderNav(e, 'pan');
           else if (e.ctrlKey) beginBlenderNav(e, 'zoom');
           else beginBlenderNav(e, 'orbit');
@@ -385,6 +455,12 @@ export function SimulationViewport({
           pointer.lastX = e.clientX;
           pointer.lastY = e.clientY;
           canvas.style.cursor = pointer.mode === 'orbit' ? 'grabbing' : 'move';
+          if (camera.mode === 'chase') {
+            if (pointer.mode === 'orbit') camera.addChaseOrbit(dx, dy);
+            else if (pointer.mode === 'pan') camera.addChasePan(dx, dy);
+            else if (pointer.mode === 'zoom') camera.adjustChaseDistance(dy * 2);
+            return;
+          }
           if (pointer.mode === 'orbit') {
             camera.setOrbitFromPointer(dx, dy);
           } else if (pointer.mode === 'pan') {
@@ -409,9 +485,18 @@ export function SimulationViewport({
         canvas.style.cursor = 'grab';
 
         let prev = performance.now();
+        let lastPresented = 0;
+        let lastWheelFocus: ChaseCameraParams['wheelFocus'] =
+          chaseCameraConfig.params.wheelFocus;
 
         const frame = (now: number) => {
           if (disposed) return;
+          const cap = simulationSettings.params.fpsCap;
+          if (cap > 0 && now - lastPresented < 1000 / cap - 0.5) {
+            raf = requestAnimationFrame(frame);
+            return;
+          }
+          lastPresented = now;
           const dt = (now - prev) / 1000;
           prev = now;
 
@@ -458,14 +543,14 @@ export function SimulationViewport({
 
             const stubT = rig.chassisStub.translation();
             const stubR = rig.chassisStub.rotation();
-            const follow = new THREE.Vector3(stubT.x, stubT.y, stubT.z);
+            const chassisPos = new THREE.Vector3(stubT.x, stubT.y, stubT.z);
             if (
-              !Number.isFinite(follow.x) ||
-              !Number.isFinite(follow.y) ||
-              !Number.isFinite(follow.z)
+              !Number.isFinite(chassisPos.x) ||
+              !Number.isFinite(chassisPos.y) ||
+              !Number.isFinite(chassisPos.z)
             ) {
               rig.reset();
-              follow.set(0, rig.startY, 0);
+              chassisPos.set(0, rig.startY, 0);
             }
             const followQ = new THREE.Quaternion(
               stubR.x,
@@ -473,8 +558,22 @@ export function SimulationViewport({
               stubR.z,
               stubR.w,
             );
+            const wheelFocus = chaseCameraConfig.params.wheelFocus;
+            if (wheelFocus !== lastWheelFocus) {
+              cam.snapToTarget();
+              lastWheelFocus = wheelFocus;
+            }
+            const focused = hubForFocus(rig, wheelFocus);
+            const follow = focused ?? chassisPos;
 
-            cam.update(follow, followQ);
+            const followVel = rig.chassisStub.linvel();
+            cam.update(
+              follow,
+              followQ,
+              dt,
+              Math.hypot(followVel.x, followVel.z),
+              focused !== null,
+            );
             if (fullRig && rig.frontChassis && rig.rearChassis) {
               chassisR?.update(rig.frontChassis, rig.rearChassis);
               frontR?.update(
@@ -499,10 +598,14 @@ export function SimulationViewport({
             for (const rr of roadsR) {
               rr.update();
             }
+            const showTyreSim = debugFlagsRef.current.tyreSimMesh;
+            frontR?.setTyreSimView(showTyreSim);
+            rearR?.setTyreSimView(showTyreSim);
+            cornerR?.setTyreSimView(showTyreSim);
             if (fullRig && rig.frontChassis && debugR) {
               debugR.update(
                 rig.frontChassis,
-                [...rig.corners],
+                rig.corners.slice(0, 2),
                 debugFlagsRef.current,
               );
             } else {
@@ -513,6 +616,7 @@ export function SimulationViewport({
               );
             }
 
+            scene.updateShadows(follow);
             scene.render(cam.perspective);
 
             fpsFrameCount++;
@@ -574,6 +678,11 @@ export function SimulationViewport({
 
     return () => {
       disposed = true;
+      if (liveCamera && cameraReady) {
+        rememberSessionCamera(initKind, liveCamera.captureState());
+        if (persistCameraRef.current) saveCameraState(liveCamera.captureState());
+        scheduleInspectorPersist({ cameraMode: liveCamera.mode });
+      }
       cancelAnimationFrame(raf);
       cleanupPromise.then((cleanup) => cleanup?.());
     };
@@ -582,7 +691,7 @@ export function SimulationViewport({
   return (
     <div
       ref={containerRef}
-      className="relative min-h-[240px] min-w-0 overflow-hidden bg-[#8eb4c8]"
+      className="relative h-full min-h-[240px] min-w-0 overflow-hidden bg-[#8eb4c8]"
     >
       <canvas
         ref={canvasRef}

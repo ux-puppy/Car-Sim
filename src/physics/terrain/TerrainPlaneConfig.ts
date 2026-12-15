@@ -7,12 +7,33 @@ export interface TerrainPlaneParams {
   halfExtentM: number;
   meshSubdivisions: number;
   surface: SurfaceType;
+  /** Peak height of the fractal noise, in metres. */
+  noiseAmplitudeM: number;
+  /** Wavelength of the first noise octave, in metres. */
+  noiseFeatureSizeM: number;
+  noiseOctaves: number;
+  noisePersistence: number;
+  noiseLacunarity: number;
+  /** How far a second 3D sample slides the sample point, in metres. */
+  noiseWarpM: number;
+  /** Third coordinate of the noise volume. */
+  noiseLayer: number;
+  /** Radius around the origin that blends back to flat ground. */
+  flatPadRadiusM: number;
 }
 
 export const TERRAIN_PLANE_DEFAULTS: TerrainPlaneParams = {
   halfExtentM: 50,
   meshSubdivisions: 128,
   surface: 'asphalt',
+  noiseAmplitudeM: 6,
+  noiseFeatureSizeM: 24,
+  noiseOctaves: 5,
+  noisePersistence: 0.5,
+  noiseLacunarity: 2,
+  noiseWarpM: 12,
+  noiseLayer: 0,
+  flatPadRadiusM: 12,
 };
 
 type Listener = () => void;
@@ -35,7 +56,6 @@ class TerrainPlaneConfigStore {
 
   importParams(params: Partial<TerrainPlaneParams>): void {
     this.set({ ...TERRAIN_PLANE_DEFAULTS, ...params }, false);
-    scheduleInspectorPersist();
   }
 
   subscribe = (listener: Listener): (() => void) => {

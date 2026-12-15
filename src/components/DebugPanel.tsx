@@ -41,6 +41,11 @@ const labels: {
     label: 'Spring force vectors',
     tooltip: 'Force direction at coilover chassis mount.',
   },
+  {
+    key: 'tyreSimMesh',
+    label: 'Tyre sim mesh',
+    tooltip: 'Hide the rubber and show the collider, contact patch, and Fx / Fy arrows.',
+  },
 ];
 
 export function DebugPanel({ flags, onChange }: Props) {

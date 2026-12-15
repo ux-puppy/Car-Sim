@@ -1,3 +1,5 @@
+import type { SurfaceType } from '../../utils/Constants';
+
 /** Road profile repeats every ROAD_PERIOD metres so the rolling road can wrap seamlessly. */
 export const ROAD_PERIOD = 40;
 
@@ -27,11 +29,13 @@ export interface RoadParams {
   /** 0 = identical across the width, 1 = left and right tracks fully independent. */
   lateralVariation: number;
   seed: number;
+  /** Grip, rolling resistance, and visual squash. Does not rebuild the mesh. */
+  surface: SurfaceType;
 }
 
 export type RoadGeometryKey = Exclude<
   keyof RoadParams,
-  'running' | 'speedKmh' | 'acceleration'
+  'running' | 'speedKmh' | 'acceleration' | 'surface'
 >;
 
 export const ROAD_GEOMETRY_KEYS: RoadGeometryKey[] = [
@@ -69,6 +73,7 @@ export const ROAD_DEFAULTS: RoadParams = {
   potholeSpacing: 12,
   lateralVariation: 0.3,
   seed: 1,
+  surface: 'asphalt',
 };
 
 export type RoadPreset =

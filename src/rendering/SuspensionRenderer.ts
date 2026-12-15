@@ -1,14 +1,24 @@
 import * as THREE from 'three';
 import * as RAPIER from '@dimforge/rapier3d-compat';
-import type {
-  CornerLinkPoints,
-  DoubleWishboneCorner,
-} from '../physics/suspension/DoubleWishboneCorner';
+import type { CornerLinkPoints } from '../physics/suspension/DoubleWishboneCorner';
+import type { IWheelCorner } from '../physics/suspension/WheelCorner';
 import type { VehicleConfig } from '../physics/VehicleConfig';
 import {
   applyChassisShellLook,
   createChassisFrameMaterial,
 } from './chassisFrameMaterial';
+import { tyreSimUsesCage, vehicleConfig } from '../physics/VehicleConfig';
+import { cylinderTyreCage } from '../physics/tire/pressureTyre';
+import { softTyreLocalPositions, tyreCage } from '../physics/tire/softTyre';
+import {
+  bindTyreCage,
+  createSoftCageMesh,
+  createSolidCageMesh,
+  updateSoftCageMesh,
+  writeTyreCage,
+} from './tyreCage';
+import { createRoundedTyreGeometry } from './tyreSimMesh';
+import { createTyreMesh, tyreDeformHandle } from './tyreVisual';
 
 type LinkKey = keyof CornerLinkPoints;
 
@@ -23,18 +33,46 @@ const _b = new THREE.Vector3();
 const _dir = new THREE.Vector3();
 const _up = new THREE.Vector3(0, 1, 0);
 
+function hideRubberMaterials(root: THREE.Object3D): void {
+  const handle = tyreDeformHandle(root);
+  for (const material of handle?.rubber ?? []) {
+    material.transparent = true;
+    material.opacity = 0;
+    material.depthWrite = false;
+  }
+}
+
+const _contact = new THREE.Vector3();
+const _force = new THREE.Vector3();
+const _q = new THREE.Quaternion();
+
 class CornerVisual {
   readonly root = new THREE.Group();
   private hubGroup: THREE.Group;
+  private tyreRoot: THREE.Object3D;
+  private simMesh: THREE.Mesh;
+  private patch: THREE.Mesh;
+  private normalArrow: THREE.ArrowHelper;
+  private longArrow: THREE.ArrowHelper;
+  private latArrow: THREE.ArrowHelper;
   private rods: Rod[] = [];
+  private simView = false;
+  private softMode = false;
+  private pressureMode = false;
+  private cylinderMesh: THREE.Mesh | null = null;
 
-  constructor(config: VehicleConfig, materials: {
-    armMat: THREE.Material;
-    uprightMat: THREE.Material;
-    coilMat: THREE.Material;
-    tieRodMat: THREE.Material;
-    hubMat: THREE.Material;
-  }) {
+  constructor(
+    config: VehicleConfig,
+    materials: {
+      armMat: THREE.Material;
+      uprightMat: THREE.Material;
+      coilMat: THREE.Material;
+      tieRodMat: THREE.Material;
+      hubMat: THREE.Material;
+    },
+    tyrePrototype: THREE.Object3D | null,
+    leftSide: boolean,
+  ) {
     const addRod = (
       from: LinkKey,
       to: LinkKey,
@@ -61,40 +99,149 @@ class CornerVisual {
     addRod('coilChassis', 'coilLower', 0.045, materials.coilMat);
 
     this.hubGroup = new THREE.Group();
-    const tire = new THREE.Mesh(
-      new THREE.CylinderGeometry(
-        config.tire.radius,
-        config.tire.radius,
-        config.tire.width,
-        32,
-      ),
-      materials.hubMat,
+    this.tyreRoot = createTyreMesh(config, tyrePrototype, { leftSide });
+    this.hubGroup.add(this.tyreRoot);
+    this.softMode = tyreSimUsesCage(config.tire.simModel);
+    this.pressureMode = config.tire.simModel === 'pressure';
+    if (this.pressureMode) {
+      const cage = cylinderTyreCage(config.tire);
+      this.cylinderMesh = createSolidCageMesh(cage);
+      this.hubGroup.add(this.cylinderMesh);
+      hideRubberMaterials(this.tyreRoot);
+      this.simMesh = createSoftCageMesh(cage);
+    } else if (this.softMode) {
+      const cage = tyreCage(config.tire);
+      bindTyreCage(this.tyreRoot, cage);
+      this.simMesh = createSoftCageMesh(cage);
+    } else {
+      const simGeo = createRoundedTyreGeometry(config.tire);
+      this.simMesh = new THREE.Mesh(
+        simGeo,
+        new THREE.MeshBasicMaterial({
+          color: 0x7ec8ff,
+          wireframe: true,
+          transparent: true,
+          opacity: 0.85,
+        }),
+      );
+    }
+    this.simMesh.visible = false;
+    this.hubGroup.add(this.simMesh);
+    this.patch = new THREE.Mesh(
+      new THREE.CircleGeometry(config.tire.width * 0.45, 16),
+      new THREE.MeshBasicMaterial({
+        color: 0xffcc66,
+        side: THREE.DoubleSide,
+        transparent: true,
+        opacity: 0.85,
+      }),
     );
-    tire.rotation.z = Math.PI / 2;
-    tire.castShadow = true;
-    const rim = new THREE.Mesh(
-      new THREE.CylinderGeometry(
-        config.tire.radius * 0.55,
-        config.tire.radius * 0.55,
-        config.tire.width * 1.02,
-        12,
-      ),
-      new THREE.MeshStandardMaterial({ color: 0x9aa3ad, metalness: 0.5 }),
+    this.patch.visible = false;
+    this.normalArrow = new THREE.ArrowHelper(
+      new THREE.Vector3(0, 1, 0),
+      new THREE.Vector3(),
+      0.35,
+      0x66ddff,
     );
-    rim.rotation.z = Math.PI / 2;
-    const spoke = new THREE.Mesh(
-      new THREE.BoxGeometry(config.tire.width * 1.06, config.tire.radius * 0.9, 0.04),
-      new THREE.MeshStandardMaterial({ color: 0xe05050 }),
+    this.longArrow = new THREE.ArrowHelper(
+      new THREE.Vector3(0, 0, 1),
+      new THREE.Vector3(),
+      0.4,
+      0xff6644,
     );
-    spoke.position.y = config.tire.radius * 0.1;
-    this.hubGroup.add(tire);
-    this.hubGroup.add(rim);
-    this.hubGroup.add(spoke);
-    this.root.add(this.hubGroup);
+    this.latArrow = new THREE.ArrowHelper(
+      new THREE.Vector3(1, 0, 0),
+      new THREE.Vector3(),
+      0.4,
+      0x66ff88,
+    );
+    this.normalArrow.visible = false;
+    this.longArrow.visible = false;
+    this.latArrow.visible = false;
+    this.root.add(this.hubGroup, this.patch, this.normalArrow, this.longArrow, this.latArrow);
   }
 
-  update(corner: DoubleWishboneCorner): void {
+  setSimView(on: boolean): void {
+    this.simView = on;
+    const handle = tyreDeformHandle(this.tyreRoot);
+    for (const material of handle?.rubber ?? []) {
+      const hide = on || this.pressureMode;
+      material.transparent = hide;
+      material.opacity = hide ? 0 : 1;
+      material.depthWrite = !hide;
+    }
+    this.simMesh.visible = on;
+    if (this.cylinderMesh) this.cylinderMesh.visible = !on;
+    if (!on) {
+      this.patch.visible = false;
+      this.normalArrow.visible = false;
+      this.longArrow.visible = false;
+      this.latArrow.visible = false;
+    }
+  }
+
+  update(corner: IWheelCorner): void {
     this.syncMesh(this.hubGroup, corner.hub);
+    const handle = tyreDeformHandle(this.tyreRoot);
+    const contact = corner.tireContact;
+    if (handle) {
+      handle.dir.set(contact.hubLocalX, contact.hubLocalY, contact.hubLocalZ);
+      if (handle.dir.lengthSq() < 1e-8) handle.dir.set(0, -1, 0);
+      const tire = vehicleConfig.tire;
+      if (this.pressureMode && this.cylinderMesh) {
+        handle.compress.value = 0;
+        handle.bulge.value = 0;
+        const cage = cylinderTyreCage(tire);
+        const live = softTyreLocalPositions(corner.hub) ?? cage.rest;
+        updateSoftCageMesh(this.cylinderMesh, live);
+        this.cylinderMesh.geometry.computeVertexNormals();
+        updateSoftCageMesh(this.simMesh, live);
+      } else if (this.softMode) {
+        handle.compress.value = 0;
+        handle.bulge.value = 0;
+        const cage = tyreCage(tire);
+        const live = softTyreLocalPositions(corner.hub) ?? cage.rest;
+        writeTyreCage(this.tyreRoot, cage, live);
+        updateSoftCageMesh(this.simMesh, live);
+      } else {
+        const squash = Math.min(0.85, contact.compression * tire.deformGain);
+        handle.compress.value = squash;
+        handle.bulge.value = squash * tire.bulgeAmount;
+        handle.sharpness.value = tire.patchSharpness;
+        handle.innerRadius.value = handle.sectionRadius * tire.beadFraction;
+      }
+    }
+    if (this.simView) {
+      const show = contact.inContact || contact.compression > 0.01;
+      this.patch.visible = show;
+      this.normalArrow.visible = show;
+      this.longArrow.visible = contact.inContact;
+      this.latArrow.visible = contact.inContact;
+      _contact.set(contact.pointX, contact.pointY, contact.pointZ);
+      this.patch.position.copy(_contact);
+      this.patch.lookAt(
+        _contact.x + contact.normalX,
+        _contact.y + contact.normalY,
+        _contact.z + contact.normalZ,
+      );
+      this.normalArrow.position.copy(_contact);
+      this.normalArrow.setDirection(
+        _dir.set(contact.normalX, contact.normalY, contact.normalZ).normalize(),
+      );
+      const frame = corner.wheelFrame();
+      const fr = frame.rotation();
+      _q.set(fr.x, fr.y, fr.z, fr.w);
+      const longLen = Math.min(0.8, Math.abs(contact.longForce) / 4000);
+      const latLen = Math.min(0.8, Math.abs(contact.latForce) / 4000);
+      this.longArrow.position.copy(_contact);
+      _force.set(0, 0, Math.sign(contact.longForce) || 1).applyQuaternion(_q);
+      this.longArrow.setDirection(_force);
+      this.longArrow.setLength(Math.max(0.05, longLen));
+      this.latArrow.position.copy(_contact);
+      _force.set(Math.sign(contact.latForce) || 1, 0, 0).applyQuaternion(_q);
+      this.latArrow.setDirection(_force);
+      this.latArrow.setLength(Math.max(0.05, latLen));
+    }
     const pts = corner.worldLinkPoints();
     for (const rod of this.rods) {
       const p = pts[rod.from];
@@ -124,6 +271,7 @@ class CornerVisual {
 
 export interface SuspensionRendererOptions {
   drawStub?: boolean;
+  tyrePrototype?: THREE.Object3D | null;
 }
 
 export class SuspensionRenderer {
@@ -141,6 +289,7 @@ export class SuspensionRenderer {
   ) {
     this.drawStub = options.drawStub !== false;
     this.rackHalfSpan = cornerCount > 1 ? 0.2 : 0.12;
+    const tyrePrototype = options.tyrePrototype ?? null;
     const materials = {
       armMat: new THREE.MeshStandardMaterial({
         color: 0x8a96a3,
@@ -180,7 +329,7 @@ export class SuspensionRenderer {
     }
 
     for (let i = 0; i < cornerCount; i++) {
-      const cv = new CornerVisual(config, materials);
+      const cv = new CornerVisual(config, materials, tyrePrototype, i % 2 === 0);
       this.cornerVisuals.push(cv);
       this.root.add(cv.root);
     }
@@ -197,7 +346,7 @@ export class SuspensionRenderer {
 
   update(
     chassisStub: RAPIER.RigidBody,
-    corners: DoubleWishboneCorner[],
+    corners: IWheelCorner[],
     steeringRack: RAPIER.RigidBody | null = null,
   ): void {
     if (this.stubMesh) {
@@ -217,6 +366,10 @@ export class SuspensionRenderer {
         this.cornerVisuals[i].update(corner);
       }
     }
+  }
+
+  setTyreSimView(on: boolean): void {
+    for (const visual of this.cornerVisuals) visual.setSimView(on);
   }
 
   private syncMesh(obj: THREE.Object3D, body: RAPIER.RigidBody): void {

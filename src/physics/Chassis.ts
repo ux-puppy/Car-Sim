@@ -1,6 +1,7 @@
 import * as RAPIER from '@dimforge/rapier3d-compat';
 import { chassisCollisionGroups } from '../utils/Constants';
 import type { VehicleConfig } from './VehicleConfig';
+import { chassisHalfExtents } from './suspension/HardpointsFromDimensions';
 
 export interface ChassisPair {
   front: RAPIER.RigidBody;
@@ -19,9 +20,7 @@ export function createChassisBodies(
   massOverride?: ChassisMassOverride,
   bodyCenterY?: number,
 ): ChassisPair {
-  const halfLen = config.dimensions.halfSectionLength;
-  const halfW = config.dimensions.trackWidth * 0.55;
-  const halfH = 0.45;
+  const { halfW, halfH, halfLen } = chassisHalfExtents(config.dimensions);
 
   const cy =
     bodyCenterY !== undefined ? bodyCenterY : spawn.y + 1.2;

@@ -2,7 +2,9 @@ import type { ReactNode } from 'react';
 import type { TelemetrySnapshot } from '../telemetry/Telemetry';
 import type { CornerTelemetryState } from '../physics/suspension/DoubleWishboneCorner';
 import type { DrivingTelemetry } from '../telemetry/Telemetry';
-import { formatNum } from '../lib/utils';
+import { formatFixed1, formatNum, omegaToRevPerSec } from '../lib/utils';
+import { TwistBar } from './TwistBar';
+import { WheelOmegaGraph } from './WheelOmegaGraph';
 
 interface Props {
   data: TelemetrySnapshot | null;
@@ -26,8 +28,10 @@ function TelemetryCard({
 function TelemRow({ label, value }: { label: string; value: string }) {
   return (
     <div className="flex items-baseline justify-between gap-3 text-xs">
-      <dt className="text-muted-foreground">{label}</dt>
-      <dd className="font-mono font-medium tabular-nums">{value}</dd>
+      <dt className="min-w-0 truncate text-muted-foreground">{label}</dt>
+      <dd className="w-[15ch] shrink-0 text-right font-mono font-medium tabular-nums">
+        {value}
+      </dd>
     </div>
   );
 }
@@ -93,7 +97,15 @@ function CornerTelemetryBlock({
         <TelemRow label="Damping force" value={`${formatNum(corner.dampingForce)} N`} />
         <TelemRow label="Motion ratio" value={formatNum(corner.motionRatio)} />
         <TelemRow label="Wheel rate" value={`${formatNum(corner.wheelRate)} N/m`} />
-        <TelemRow label="Hub ω" value={`${formatNum(corner.hubOmega)} rad/s`} />
+        <TelemRow
+          label="Hub spin"
+          value={`${formatFixed1(omegaToRevPerSec(corner.hubOmega))} r/s`}
+        />
+        <TelemRow label="Normal load" value={`${formatNum(corner.normalForce)} N`} />
+        <TelemRow label="Slip ratio" value={formatNum(corner.slipRatio)} />
+        <TelemRow label="Slip angle" value={`${formatNum(corner.slipAngleDeg)}°`} />
+        <TelemRow label="Long force" value={`${formatNum(corner.longForce)} N`} />
+        <TelemRow label="Lat force" value={`${formatNum(corner.latForce)} N`} />
         <TelemRow
           label="Steer angle"
           value={`${formatNum(corner.steerAngleDeg)}°`}
@@ -105,57 +117,64 @@ function CornerTelemetryBlock({
 
 function DrivingTelemetryCard({
   driving,
-  corners,
-  rear,
   speedKmh,
+  omegaHistory,
+  omegaLabels,
 }: {
   driving: DrivingTelemetry;
-  corners: TelemetrySnapshot['corners'];
-  rear: TelemetrySnapshot['rearAxle'];
   speedKmh: number;
+  omegaHistory: number[][];
+  omegaLabels: string[];
 }) {
-  const wheelLabels = ['FL', 'FR', 'RL', 'RR'] as const;
-  const omegas = [
-    corners[0]?.state.hubOmega,
-    corners[1]?.state.hubOmega,
-    corners[2]?.state.hubOmega ?? rear?.leftHubOmega,
-    corners[3]?.state.hubOmega ?? rear?.rightHubOmega,
-  ];
   return (
     <TelemetryCard title="Driving">
-      <dl className="space-y-1.5">
-        <TelemRow label="Speed" value={`${formatNum(speedKmh)} km/h`} />
+      <div className="mb-3 flex items-end justify-between gap-3">
+        <div>
+          <p className="text-[11px] uppercase tracking-wide text-muted-foreground">
+            Gear
+          </p>
+          <p className="w-[2ch] font-mono text-3xl font-semibold leading-none tabular-nums">
+            {driving.gearLabel}
+          </p>
+        </div>
+        <div className="text-right">
+          <p className="text-[11px] uppercase tracking-wide text-muted-foreground">
+            km/h
+          </p>
+          <p className="w-[3ch] font-mono text-3xl font-semibold leading-none tabular-nums">
+            {Math.round(Math.abs(speedKmh))}
+          </p>
+        </div>
+      </div>
+      <p className="mb-1 text-[11px] uppercase tracking-wide text-muted-foreground">
+        Wheel rotation
+      </p>
+      <WheelOmegaGraph series={omegaHistory} labels={omegaLabels} />
+      <dl className="mt-3 space-y-1.5">
         <TelemRow
           label="Throttle"
-          value={`${formatNum(driving.throttle * 100)} %`}
+          value={`${formatFixed1(driving.throttle * 100)} %`}
         />
         <TelemRow
           label="Reverse"
-          value={`${formatNum(driving.reverse * 100)} %`}
+          value={`${formatFixed1(driving.reverse * 100)} %`}
         />
         <TelemRow
           label="Service brake"
-          value={`${formatNum(driving.brake * 100)} %`}
+          value={`${formatFixed1(driving.brake * 100)} %`}
         />
         <TelemRow
           label="Handbrake"
-          value={`${formatNum(driving.handbrake * 100)} %`}
+          value={`${formatFixed1(driving.handbrake * 100)} %`}
         />
         <TelemRow
-          label="Gear"
-          value={driving.gearForward >= 0 ? 'Forward' : 'Reverse'}
+          label="Gear speed cap"
+          value={`${formatFixed1(driving.gearLimitKmh)} km/h`}
         />
         <TelemRow
           label="Total drive torque"
-          value={`${formatNum(driving.totalDriveTorque)} N·m`}
+          value={`${formatFixed1(driving.totalDriveTorque)} N·m`}
         />
-        {wheelLabels.map((label, i) => (
-          <TelemRow
-            key={label}
-            label={`${label} hub ω`}
-            value={`${formatNum(omegas[i] ?? 0)} rad/s`}
-          />
-        ))}
       </dl>
     </TelemetryCard>
   );
@@ -195,6 +214,12 @@ function SteeringTelemetryCard({
   );
 }
 
+function omegaLabelsFor(data: TelemetrySnapshot): string[] {
+  const fromCorners = data.corners.map((c) => c.label);
+  if (fromCorners.length > 0) return fromCorners;
+  return ['FL', 'FR', 'RL', 'RR'].slice(0, data.wheelOmegaHistory.length);
+}
+
 export function TelemetryPanel({ data }: Props) {
   if (!data) {
     return (
@@ -204,7 +229,7 @@ export function TelemetryPanel({ data }: Props) {
 
   const bench = data.bench;
   const corners = data.corners;
-  const rear = data.rearAxle;
+  const omegaLabels = omegaLabelsFor(data);
 
   if (data.mode === 'vehicle' && bench && corners.length >= 4) {
     const road = data.road;
@@ -215,10 +240,18 @@ export function TelemetryPanel({ data }: Props) {
         {data.driving && (
           <DrivingTelemetryCard
             driving={data.driving}
-            corners={corners}
-            rear={rear}
             speedKmh={data.vehicle.speedKmh}
+            omegaHistory={data.wheelOmegaHistory}
+            omegaLabels={omegaLabels}
           />
+        )}
+        {!data.driving && data.wheelOmegaHistory.length > 0 && (
+          <TelemetryCard title="Wheel rotation">
+            <WheelOmegaGraph
+              series={data.wheelOmegaHistory}
+              labels={omegaLabels}
+            />
+          </TelemetryCard>
         )}
         {road && (
           <TelemetryCard title="Rolling road">
@@ -235,11 +268,16 @@ export function TelemetryPanel({ data }: Props) {
             <TelemRow label="Front chassis Y" value={`${formatNum(bench.chassisStubY)} m`} />
             <TelemRow label="Front roll" value={`${formatNum(chassis.frontRollDeg)}°`} />
             <TelemRow label="Rear roll" value={`${formatNum(chassis.rearRollDeg)}°`} />
-            <TelemRow label="Twist" value={`${formatNum(torsion.twistAngleDeg)}°`} />
             <TelemRow
               label="Torsion torque"
               value={`${formatNum(torsion.restoringTorque)} N·m`}
             />
+            <div className="pt-1">
+              <TwistBar
+                twistDeg={torsion.twistAngleDeg}
+                maxDeg={torsion.maxTwistAngleDeg}
+              />
+            </div>
             {bench.roadHeights.map((h, i) => (
               <TelemRow
                 key={i}
@@ -271,6 +309,14 @@ export function TelemetryPanel({ data }: Props) {
         : ['Road'];
     return (
       <div className="space-y-3">
+        {data.wheelOmegaHistory.length > 0 && (
+          <TelemetryCard title="Wheel rotation">
+            <WheelOmegaGraph
+              series={data.wheelOmegaHistory}
+              labels={omegaLabels}
+            />
+          </TelemetryCard>
+        )}
         {road && (
           <TelemetryCard title="Rolling road">
             <dl className="space-y-1.5">

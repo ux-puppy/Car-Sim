@@ -15,5 +15,7 @@ export function normalizeVehicleInput(input: VehicleInput): VehicleInput {
     handbrake: Math.max(0, Math.min(1, handbrake)),
     reset: Boolean(input.reset),
     toggleReverse: Boolean(input.toggleReverse),
+    shiftUp: Boolean(input.shiftUp),
+    shiftDown: Boolean(input.shiftDown),
   };
 }

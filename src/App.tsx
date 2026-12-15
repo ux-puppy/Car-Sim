@@ -11,9 +11,11 @@ import {
 } from './components/SimulationViewport';
 import { InspectorPanel } from './components/InspectorPanel';
 import { VehicleControls } from './components/VehicleControls';
+import { DrivingHud } from './components/DrivingHud';
 import { Button } from './components/ui/Button';
 import { SwitchRow } from './components/ui/switch-row';
 import { SegmentedControl } from './components/ui/segmented-control';
+import { ControlTooltip } from './components/ui/tooltip';
 import {
   readLinkPivotToBody,
   readPersistCamera,
@@ -34,7 +36,11 @@ import {
 import { vehicleConfig } from './physics/VehicleConfig';
 import { roadConfig } from './physics/road/RoadConfig';
 import { terrainPlaneConfig } from './physics/terrain/TerrainPlaneConfig';
-import { simulationSettings } from './simulation/SimulationSettings';
+import {
+  simulationSettings,
+  useSimulationSettings,
+} from './simulation/SimulationSettings';
+import { chaseCameraConfig, useChaseCameraParams } from './rendering/CameraConfig';
 import type { RigKind } from './physics/SuspensionRig';
 import type { TelemetrySnapshot } from './telemetry/Telemetry';
 import {
@@ -57,12 +63,32 @@ function roadHeightsForRig(kind: RigKind): number[] {
   return defaultRoadHeights(kind);
 }
 
-const RIG_OPTIONS: { value: RigKind; label: string }[] = [
-  { value: 'quarterCar', label: 'Quarter car' },
-  { value: 'frontAxle', label: 'Front axle' },
-  { value: 'rearAxle', label: 'Rear axle' },
-  { value: 'fullVehicle', label: 'Full vehicle' },
-  { value: 'freeRoam', label: 'Free roam' },
+const RIG_OPTIONS: { value: RigKind; label: string; tooltip: string }[] = [
+  {
+    value: 'quarterCar',
+    label: 'Quarter car',
+    tooltip: 'One corner on a rolling belt. Start here for spring and tyre tests.',
+  },
+  {
+    value: 'frontAxle',
+    label: 'Front axle',
+    tooltip: 'Left and right front corners on independent belts. Check heave and roll.',
+  },
+  {
+    value: 'rearAxle',
+    label: 'Rear axle',
+    tooltip: 'Left and right rear corners on independent belts.',
+  },
+  {
+    value: 'fullVehicle',
+    label: 'Full vehicle',
+    tooltip: 'Four-post rig with chassis torsion between front and rear.',
+  },
+  {
+    value: 'freeRoam',
+    label: 'Free roam',
+    tooltip: 'Drive on 3D-noise terrain with throttle, gears, and chase camera.',
+  },
 ];
 
 function rigSubtitle(kind: RigKind): string {
@@ -85,6 +111,7 @@ export default function App() {
   const simRef = useRef<SimulationApi | null>(null);
   const rigKindRef = useRef<RigKind>(bootInspector?.rigKind ?? 'quarterCar');
   const [rigKind, setRigKind] = useState<RigKind>(rigKindRef.current);
+  const cameraParams = useChaseCameraParams();
   const [cameraLink, setCameraLink] = useState(() => readLinkPivotToBody());
   const [persistCamera, setPersistCamera] = useState(() => readPersistCamera());
   const [telemetry, setTelemetry] = useState<TelemetrySnapshot | null>(null);
@@ -102,6 +129,7 @@ export default function App() {
     subscribeGeometryLayoutRevision,
     getGeometryLayoutRevision,
   );
+  const simParams = useSimulationSettings();
 
   useEffect(() => {
     bindInspectorPersistSources({
@@ -109,6 +137,7 @@ export default function App() {
       road: () => roadConfig.params,
       terrain: () => terrainPlaneConfig.params,
       simulation: () => simulationSettings.params,
+      camera: () => chaseCameraConfig.params,
     });
     scheduleInspectorPersist({
       rigKind: rigKindRef.current,
@@ -158,7 +187,14 @@ export default function App() {
     simRef.current?.setRoadHeight(index, h);
   }, []);
 
+  const stopRollingRoad = useCallback(() => {
+    if (roadConfig.params.running) {
+      roadConfig.set({ running: false }, false);
+    }
+  }, []);
+
   const onRigKindChange = useCallback((kind: RigKind) => {
+    stopRollingRoad();
     rigKindRef.current = kind;
     setRigKind(kind);
     setTelemetry(null);
@@ -178,7 +214,7 @@ export default function App() {
     } else {
       setRoadLabels(['Front left']);
     }
-  }, []);
+  }, [stopRollingRoad]);
 
   const onDebugChange = useCallback((flags: SuspensionDebugFlags) => {
     setDebugFlags(flags);
@@ -187,50 +223,77 @@ export default function App() {
 
   return (
     <div className="flex h-screen min-h-0 flex-col">
-      <header className="flex shrink-0 flex-wrap items-center justify-between gap-3 border-b border-border bg-editor-shell px-4 py-3">
+      <header className="flex shrink-0 flex-col border-b border-border bg-editor-shell">
+        <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2 px-4 pt-2.5">
         <div className="min-w-0">
           <h1 className="text-sm font-semibold leading-tight">
             Vehicle Physics Laboratory
           </h1>
-          <p className="mt-0.5 text-xs text-muted-foreground">
+          <p className="mt-0.5 truncate text-xs text-muted-foreground">
             {rigSubtitle(rigKind)}
+            {simParams.suspensionPhysics === 'simple'
+              ? ' · Simple suspension (visual wishbone).'
+              : null}
           </p>
-          <div className="mt-2 max-w-xs">
-            <SegmentedControl
-              compact
-              fullWidth
-              options={RIG_OPTIONS}
-              value={rigKind}
-              onChange={onRigKindChange}
-            />
-          </div>
         </div>
         <div className="flex flex-wrap items-center gap-2">
-          <Button
-            size="sm"
-            variant="outline"
-            onClick={() => simRef.current?.setCameraMode('follow')}
-          >
-            <Camera size={16} weight="bold" className="mr-1.5" />
-            Follow
-          </Button>
-          <Button
-            size="sm"
-            variant="outline"
-            onClick={() => simRef.current?.setCameraMode('orbit')}
-            title="Blender-style: MMB rotate, Shift+MMB pan, Ctrl+MMB zoom, scroll zoom"
-          >
-            <GlobeHemisphereWest size={16} weight="bold" className="mr-1.5" />
-            Free view
-          </Button>
-          <Button
-            size="sm"
-            variant="ghost"
-            onClick={() => simRef.current?.resetCamera()}
-            aria-label="Reset camera"
-          >
-            <ArrowCounterClockwise size={16} weight="bold" />
-          </Button>
+          <ControlTooltip content="Keep the view locked to the chassis with a simple lerp. No spring.">
+            <Button
+              size="sm"
+              variant="outline"
+              onClick={() => simRef.current?.setCameraMode('follow')}
+            >
+              <Camera size={16} weight="bold" className="mr-1.5" />
+              Follow
+            </Button>
+          </ControlTooltip>
+          <ControlTooltip content="Third-person chase: lagged heading and a position spring. Middle-mouse look returns while you are moving.">
+            <Button
+              size="sm"
+              variant="outline"
+              onClick={() => simRef.current?.setCameraMode('chase')}
+            >
+              <Camera size={16} weight="bold" className="mr-1.5" />
+              Chase
+            </Button>
+          </ControlTooltip>
+          <ControlTooltip content="Blender-style orbit: middle-mouse rotate, Shift+middle pan, Ctrl+middle or scroll to zoom.">
+            <Button
+              size="sm"
+              variant="outline"
+              onClick={() => simRef.current?.setCameraMode('orbit')}
+            >
+              <GlobeHemisphereWest size={16} weight="bold" className="mr-1.5" />
+              Free view
+            </Button>
+          </ControlTooltip>
+          <ControlTooltip content="Aim follow, chase, and free view at the chassis or a hub. Heading stays on chassis yaw, so steering does not swing the camera.">
+            <div className="flex items-center gap-2">
+              <span className="text-xs text-muted-foreground">Focus</span>
+              <SegmentedControl
+                compact
+                options={[
+                  { value: 'chassis', label: 'Chassis', tooltip: 'Frame the whole car.' },
+                  { value: 'FL', label: 'FL', tooltip: 'Front left hub.' },
+                  { value: 'FR', label: 'FR', tooltip: 'Front right hub.' },
+                  { value: 'RL', label: 'RL', tooltip: 'Rear left hub.' },
+                  { value: 'RR', label: 'RR', tooltip: 'Rear right hub.' },
+                ]}
+                value={cameraParams.wheelFocus}
+                onChange={(wheelFocus) => chaseCameraConfig.set({ wheelFocus })}
+              />
+            </div>
+          </ControlTooltip>
+          <ControlTooltip content="Reset the camera to the default pose for this view mode.">
+            <Button
+              size="sm"
+              variant="ghost"
+              onClick={() => simRef.current?.resetCamera()}
+              aria-label="Reset camera"
+            >
+              <ArrowCounterClockwise size={16} weight="bold" />
+            </Button>
+          </ControlTooltip>
           <div className="hidden min-w-[12rem] flex-col gap-1 border-l border-border pl-3 lg:flex">
             <SwitchRow
               compact
@@ -258,34 +321,51 @@ export default function App() {
             />
           </div>
           {persistCamera && (
-            <Button
-              size="sm"
-              variant="ghost"
-              onClick={() => simRef.current?.saveCameraNow()}
-              title="Save current camera now"
-            >
-              <FloppyDisk size={16} weight="bold" />
-            </Button>
+            <ControlTooltip content="Write the current camera pose now. Restored on the next load.">
+              <Button
+                size="sm"
+                variant="ghost"
+                onClick={() => simRef.current?.saveCameraNow()}
+                aria-label="Save current camera now"
+              >
+                <FloppyDisk size={16} weight="bold" />
+              </Button>
+            </ControlTooltip>
           )}
         </div>
-      </header>
-      <main className="grid min-h-0 flex-1 grid-cols-1 overflow-hidden lg:grid-cols-[minmax(0,1fr)_20rem]">
-        <div className="grid min-h-0 h-full grid-rows-[minmax(0,1fr)_auto] overflow-hidden">
-          <SimulationViewport
-            key={`${rigKind}-${geometryLayoutRevision}`}
-            rigKind={rigKind}
-            debugFlags={debugFlags}
-            cameraLinkToBody={cameraLink}
-            persistCamera={persistCamera}
-            onTelemetry={onTelemetry}
-            onReady={onReady}
+        </div>
+        <div className="px-4 py-2">
+          <SegmentedControl
+            compact
+            options={RIG_OPTIONS}
+            value={rigKind}
+            onChange={onRigKindChange}
           />
+        </div>
+      </header>
+      <main className="grid min-h-0 flex-1 grid-cols-1 overflow-hidden lg:grid-cols-[minmax(0,1fr)_24rem]">
+        <div className="grid min-h-0 h-full grid-rows-[minmax(0,1fr)_auto] overflow-hidden">
+          <div className="relative min-h-0 overflow-hidden">
+            <SimulationViewport
+              key={`${rigKind}-${geometryLayoutRevision}`}
+              rigKind={rigKind}
+              debugFlags={debugFlags}
+              cameraLinkToBody={cameraLink}
+              persistCamera={persistCamera}
+              onTelemetry={onTelemetry}
+              onReady={onReady}
+            />
+            <DrivingHud data={telemetry} />
+          </div>
           <VehicleControls
             rigKind={rigKind}
             roadHeights={roadHeights}
             roadLabels={roadLabels}
             onRoadHeightChange={onRoadHeightChange}
-            onReset={() => simRef.current?.resetBench()}
+            onReset={() => {
+              stopRollingRoad();
+              simRef.current?.resetBench();
+            }}
           />
         </div>
         <InspectorPanel

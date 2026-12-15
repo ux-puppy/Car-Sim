@@ -8,6 +8,10 @@ export interface VehicleInput {
   handbrake: number;
   reset: boolean;
   toggleReverse: boolean;
+  /** Edge: shift to a higher forward gear. */
+  shiftUp: boolean;
+  /** Edge: shift to a lower forward gear. */
+  shiftDown: boolean;
 }
 
 export class InputController {
@@ -16,6 +20,8 @@ export class InputController {
   pointerSteer = 0;
   pointerBrake = 0;
   private reverseWasDown = false;
+  private shiftUpWasDown = false;
+  private shiftDownWasDown = false;
 
   constructor() {
     window.addEventListener('keydown', (e) => {
@@ -32,6 +38,8 @@ export class InputController {
           'ArrowDown',
           'ArrowLeft',
           'ArrowRight',
+          'KeyQ',
+          'KeyE',
         ].includes(e.code)
       ) {
         e.preventDefault();
@@ -74,6 +82,13 @@ export class InputController {
     const toggleReverse = reverseDown && !this.reverseWasDown;
     this.reverseWasDown = reverseDown;
 
+    const shiftUpDown = this.keys.has('KeyE');
+    const shiftDownDown = this.keys.has('KeyQ');
+    const shiftUp = shiftUpDown && !this.shiftUpWasDown;
+    const shiftDown = shiftDownDown && !this.shiftDownWasDown;
+    this.shiftUpWasDown = shiftUpDown;
+    this.shiftDownWasDown = shiftDownDown;
+
     return {
       throttle,
       reverse,
@@ -82,6 +97,8 @@ export class InputController {
       handbrake: this.keys.has('Space') ? 1 : 0,
       reset: this.keys.has('Backspace'),
       toggleReverse,
+      shiftUp,
+      shiftDown,
     };
   }
 

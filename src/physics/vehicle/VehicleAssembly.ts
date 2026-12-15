@@ -3,7 +3,8 @@ import type { VehicleConfig } from '../VehicleConfig';
 import { createChassisBodies } from '../Chassis';
 import { ChassisTorsion } from '../ChassisTorsion';
 import { SteeringRack } from '../SteeringRack';
-import { DoubleWishboneCorner } from '../suspension/DoubleWishboneCorner';
+import { createWheelCorner } from '../suspension/createWheelCorner';
+import type { IWheelCorner } from '../suspension/WheelCorner';
 import {
   estimateMotionRatio,
   installedCoiloverLength,
@@ -24,12 +25,7 @@ export interface VehicleAssembly {
   rearChassis: RAPIER.RigidBody;
   torsion: ChassisTorsion;
   steeringRack: SteeringRack;
-  corners: [
-    DoubleWishboneCorner,
-    DoubleWishboneCorner,
-    DoubleWishboneCorner,
-    DoubleWishboneCorner,
-  ];
+  corners: [IWheelCorner, IWheelCorner, IWheelCorner, IWheelCorner];
   frontHp: FrontCornerHardpoints;
 }
 
@@ -50,9 +46,9 @@ export function buildVehicleAssembly(
     rearMass: STAGE4_MASSES.rearChassis,
   },
 ): VehicleAssembly {
-  const halfLen = config.dimensions.halfSectionLength;
   const frontHp = frontLeftHardpoints(config.dimensions);
   const rearLeftHp = rearLeftHardpoints(config.dimensions);
+  const halfLen = config.dimensions.halfSectionLength;
 
   const { front, rear } = createChassisBodies(
     world,
@@ -78,37 +74,31 @@ export function buildVehicleAssembly(
   const steeringRack = new SteeringRack(world, front, config, rackAnchor);
   applyBodyMass(steeringRack.body, config.steering.rackMass);
 
-  const cornerFL = new DoubleWishboneCorner(
-    world,
-    front,
-    config,
-    frontHp,
-    steeringRack.body,
-    'front',
-  );
-  const cornerFR = new DoubleWishboneCorner(
+  const cornerFL = createWheelCorner(world, front, config, frontHp, {
+    steeringRack: steeringRack.body,
+    coiloverAxis: 'front',
+    steerable: true,
+  });
+  const cornerFR = createWheelCorner(
     world,
     front,
     config,
     mirrorFrontHardpoints(frontHp),
-    steeringRack.body,
-    'front',
+    {
+      steeringRack: steeringRack.body,
+      coiloverAxis: 'front',
+      steerable: true,
+    },
   );
-  const cornerRL = new DoubleWishboneCorner(
-    world,
-    rear,
-    config,
-    rearLeftHp,
-    undefined,
-    'rear',
-  );
-  const cornerRR = new DoubleWishboneCorner(
+  const cornerRL = createWheelCorner(world, rear, config, rearLeftHp, {
+    coiloverAxis: 'rear',
+  });
+  const cornerRR = createWheelCorner(
     world,
     rear,
     config,
     mirrorFrontHardpoints(rearLeftHp),
-    undefined,
-    'rear',
+    { coiloverAxis: 'rear' },
   );
 
   applyStaticCoiloverRest(
@@ -134,10 +124,10 @@ export function buildVehicleAssembly(
 /** Balance coilover rest lengths for static load at assembly time. */
 export function applyStaticCoiloverRest(
   config: VehicleConfig,
-  fl: DoubleWishboneCorner,
-  fr: DoubleWishboneCorner,
-  rl: DoubleWishboneCorner,
-  rr: DoubleWishboneCorner,
+  fl: IWheelCorner,
+  fr: IWheelCorner,
+  rl: IWheelCorner,
+  rr: IWheelCorner,
   frontHp: FrontCornerHardpoints,
   masses: { frontMass: number; rearMass: number },
 ): void {
@@ -150,8 +140,8 @@ export function applyStaticCoiloverRest(
     frontMr,
     config.coiloverFront.springStiffness,
   );
-  fl.coilover.setRestLength(frontRest);
-  fr.coilover.setRestLength(frontRest);
+  fl.setCoiloverRestLength(frontRest);
+  fr.setCoiloverRestLength(frontRest);
 
   const rearHp = rl.hp;
   const rearInstalled = installedCoiloverLength(rearHp);
@@ -163,6 +153,6 @@ export function applyStaticCoiloverRest(
     rearMr,
     config.coiloverRear.springStiffness,
   );
-  rl.coilover.setRestLength(rearRest);
-  rr.coilover.setRestLength(rearRest);
+  rl.setCoiloverRestLength(rearRest);
+  rr.setCoiloverRestLength(rearRest);
 }

@@ -2,8 +2,10 @@ import * as RAPIER from '@dimforge/rapier3d-compat';
 import type { PhysicsWorld } from './PhysicsWorld';
 import type { VehicleConfig } from './VehicleConfig';
 import type { ChassisTorsion } from './ChassisTorsion';
-import type { DoubleWishboneCorner } from './suspension/DoubleWishboneCorner';
+import { applySimpleSteerFromRack } from './applySimpleSteerFromRack';
+import type { IWheelCorner } from './suspension/WheelCorner';
 import { frontLeftHardpoints } from './suspension/HardpointsFromDimensions';
+import { isSimpleSuspension } from './suspension/createWheelCorner';
 import {
   applyBodyMass,
   assertBenchMass,
@@ -15,10 +17,12 @@ import type { VehicleInput } from '../input/InputController';
 import {
   chassisForwardSpeedMs,
   Drivetrain,
+  hubOmegasFromCorners,
   isCoasting,
 } from './Drivetrain';
 import { applyWheelTorqueCommands } from './applyWheelTorqueCommands';
-import { applyPostStepMechanicalLimits } from './mechanicalLimits/applyPostStepMechanicalLimits';
+import { roadConfig } from './road/RoadConfig';
+import { applyRigTires, stepPhysics } from './tire/applyCornerTire';
 import {
   buildVehicleAssembly,
   chassisBodyCenterYForWheelOnGround,
@@ -47,7 +51,7 @@ export class FullVehicleBench implements SuspensionRig {
   readonly rearChassis: RAPIER.RigidBody;
   readonly chassisStub: RAPIER.RigidBody;
   readonly torsion: ChassisTorsion;
-  readonly corners: DoubleWishboneCorner[];
+  readonly corners: IWheelCorner[];
   readonly cornerLabels = ['FL', 'FR', 'RL', 'RR'] as const;
   readonly rearAxle = null;
   readonly steeringRack: SteeringRack;
@@ -66,6 +70,8 @@ export class FullVehicleBench implements SuspensionRig {
     handbrake: 0,
     reset: false,
     toggleReverse: false,
+    shiftUp: false,
+    shiftDown: false,
   };
   private drivingTelemetry = {
     throttle: 0,
@@ -73,6 +79,8 @@ export class FullVehicleBench implements SuspensionRig {
     brake: 0,
     handbrake: 0,
     gearForward: 1,
+    gearLabel: '1',
+    gearLimitKmh: 0,
     totalDriveTorque: 0,
   };
 
@@ -119,19 +127,16 @@ export class FullVehicleBench implements SuspensionRig {
       });
     });
 
-    for (const body of [
-      this.heaveCarrier,
-      this.rollCarrier,
-      this.frontChassis,
-      this.rearChassis,
-    ]) {
+    for (const body of this.allDynamicBodies()) {
       this.snapshotPose(body);
     }
 
-    assertBenchMass(
-      config.dimensions.totalMass,
-      stage4VehicleDynamicMass(),
-    );
+    if (!isSimpleSuspension()) {
+      assertBenchMass(
+        config.dimensions.totalMass,
+        stage4VehicleDynamicMass(),
+      );
+    }
   }
 
   private makeRigBody(pos: { x: number; y: number; z: number }): RAPIER.RigidBody {
@@ -250,20 +255,31 @@ export class FullVehicleBench implements SuspensionRig {
     }
 
     this.steeringRack.update(dt, this.config);
+    applySimpleSteerFromRack(this.steeringRack, this.corners, this.config);
     for (const corner of this.corners) {
       corner.applyCoilover(this.config);
     }
+    applyRigTires(
+      this.corners,
+      this.world,
+      this.config,
+      { x: 0, y: 0, z: -(this.roads[0]?.speed ?? 0) },
+      roadConfig.params.surface,
+      dt,
+    );
 
     const cmds = this.drivetrain.computeWheelTorques(
       this.driverInput,
       this.config,
       this.frontChassis,
       this.rearChassis,
+      hubOmegasFromCorners(this.corners),
     );
     this.drivingTelemetry.totalDriveTorque = cmds.reduce(
       (s, c) => s + c.drive,
       0,
     );
+    this.writeGearTelemetry();
     applyWheelTorqueCommands(this.corners, cmds, this.config, dt);
 
     this.torsion.applyTorsionForces(
@@ -272,7 +288,7 @@ export class FullVehicleBench implements SuspensionRig {
       this.config,
     );
 
-    this.world.step();
+    stepPhysics(this.world);
 
     const coasting = isCoasting(this.driverInput);
     const rearLong =
@@ -289,18 +305,8 @@ export class FullVehicleBench implements SuspensionRig {
               chassisLongitudinalSpeedMs: rearLong,
             }
           : undefined;
-      corner.enforceHubSpinLock(coastOpts);
-    }
-    applyPostStepMechanicalLimits({
-      config: this.config,
-      corners: this.corners,
-      steeringRack: this.steeringRack,
-      torsion: this.torsion,
-      frontChassis: this.frontChassis,
-      rearChassis: this.rearChassis,
-    });
-    for (let i = 0; i < this.corners.length; i++) {
-      this.corners[i].updateTelemetry();
+      corner.enforceHubSpinLock({ ...coastOpts, dt });
+      corner.updateTelemetry();
     }
     this.steeringRack.setWheelAngles(
       this.corners[0].telemetry.steerAngleDeg,
@@ -324,16 +330,21 @@ export class FullVehicleBench implements SuspensionRig {
   }
 
   setDriverInput(input: VehicleInput): void {
-    if (input.toggleReverse) {
-      this.drivetrain.toggleReverse();
-    }
+    this.drivetrain.consumeShiftInput(input, this.config);
     this.driverInput = input;
     this.steeringRack.setSteerInput(input.steer);
     this.drivingTelemetry.throttle = input.throttle;
     this.drivingTelemetry.reverse = input.reverse;
     this.drivingTelemetry.brake = input.brake;
     this.drivingTelemetry.handbrake = input.handbrake;
-    this.drivingTelemetry.gearForward = this.drivetrain.forward;
+    this.writeGearTelemetry();
+  }
+
+  private writeGearTelemetry(): void {
+    const gear = this.drivetrain.describeGear(this.config);
+    this.drivingTelemetry.gearForward = gear.gearForward;
+    this.drivingTelemetry.gearLabel = gear.label;
+    this.drivingTelemetry.gearLimitKmh = gear.limitKmh;
   }
 
   private restorePose(body: RAPIER.RigidBody): void {
@@ -346,13 +357,15 @@ export class FullVehicleBench implements SuspensionRig {
   }
 
   reset(): void {
+    this.drivetrain.resetShiftState();
+    this.writeGearTelemetry();
     for (const body of this.allDynamicBodies()) {
       this.restorePose(body);
     }
-    for (const corner of this.corners) {
-      corner.resetPose();
-    }
     this.steeringRack.reset();
+    for (const corner of this.corners) {
+      corner.recaptureSteerReference();
+    }
     this.roadHeights = [0, 0, 0, 0];
     for (const road of this.roads) {
       road.reset(0);

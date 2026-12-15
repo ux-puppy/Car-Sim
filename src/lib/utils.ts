@@ -14,3 +14,14 @@ export function formatNum(n: number, options?: { signed?: boolean }): string {
   if (options?.signed && n > 0) return `+${text}`;
   return text;
 }
+
+/** Always one decimal, no grouping — width-stable in a mono `ch` box. */
+export function formatFixed1(n: number): string {
+  if (!Number.isFinite(n)) return '0.0';
+  return (Math.round(n * 10) / 10).toFixed(1);
+}
+
+/** Hub angular velocity (rad/s) → full rotations per second. */
+export function omegaToRevPerSec(omegaRadS: number): number {
+  return omegaRadS / (2 * Math.PI);
+}

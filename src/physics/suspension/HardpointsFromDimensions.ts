@@ -13,16 +13,47 @@ const REF_TRACK_WIDTH = 1.6;
 const REF_SUSPENSION_MOUNT_Y = -0.25;
 const REF_FRONT_AXLE_Z = 0.7;
 
+export function syncLayoutDimensions(dim: DimensionParams): void {
+  dim.bodyLength = Math.max(0.8, dim.bodyLength);
+  dim.bodyWidth = Math.max(0.4, dim.bodyWidth);
+  dim.bodyHeight = Math.max(0.2, dim.bodyHeight);
+  dim.frontAxleZ = Math.max(0.3, dim.frontAxleZ);
+  dim.rearAxleZ = Math.max(0.3, dim.rearAxleZ);
+  dim.halfSectionLength = dim.bodyLength / 4;
+  dim.wheelbase = dim.frontAxleZ + dim.rearAxleZ;
+  dim.axleOffsetZ = dim.frontAxleZ - dim.halfSectionLength;
+}
+
+/** Front axle Z in the front chassis local frame. */
+export function frontAxleLocalZ(dim: DimensionParams): number {
+  return dim.frontAxleZ - dim.halfSectionLength;
+}
+
+/** Rear axle Z in the rear chassis local frame. */
+export function rearAxleLocalZ(dim: DimensionParams): number {
+  return -dim.rearAxleZ + dim.halfSectionLength;
+}
+
+export function chassisHalfExtents(dim: DimensionParams): {
+  halfW: number;
+  halfH: number;
+  halfLen: number;
+} {
+  return {
+    halfW: dim.bodyWidth / 2,
+    halfH: dim.bodyHeight / 2,
+    halfLen: dim.bodyLength / 4,
+  };
+}
+
 function mapPoint(
   p: Vec3,
   dim: DimensionParams,
-  frontAxleZ: number,
-  rearAxleZ: number,
+  axleZ: number,
   side: 'front' | 'rear',
 ): Vec3 {
   const xScale = dim.trackWidth / REF_TRACK_WIDTH;
   const yOff = dim.suspensionMountY - REF_SUSPENSION_MOUNT_Y;
-  const axleZ = side === 'front' ? frontAxleZ : rearAxleZ;
   const refAxleZ = side === 'front' ? REF_FRONT_AXLE_Z : 0;
   return {
     x: p.x * xScale,
@@ -36,7 +67,7 @@ function mapFront(
   dim: DimensionParams,
   axleZ: number,
 ): FrontCornerHardpoints {
-  const m = (p: Vec3) => mapPoint(p, dim, axleZ, 0, 'front');
+  const m = (p: Vec3) => mapPoint(p, dim, axleZ, 'front');
   return {
     lowerArmPivotFront: m(base.lowerArmPivotFront),
     lowerArmPivotRear: m(base.lowerArmPivotRear),
@@ -57,7 +88,7 @@ function mapRear(
   dim: DimensionParams,
   rearAxleZ: number,
 ): RearSuspensionHardpoints {
-  const m = (p: Vec3) => mapPoint(p, dim, 0, rearAxleZ, 'rear');
+  const m = (p: Vec3) => mapPoint(p, dim, rearAxleZ, 'rear');
   return {
     upperLinkChassisLeft: m(base.upperLinkChassisLeft),
     upperLinkAxleLeft: m(base.upperLinkAxleLeft),
@@ -78,26 +109,25 @@ function mapRear(
   };
 }
 
-/** Keeps split front/rear chassis spacing aligned with axle-to-axle distance. */
+/** @deprecated Use syncLayoutDimensions. */
 export function syncWheelbaseToChassis(dim: DimensionParams): void {
-  dim.halfSectionLength = dim.wheelbase / 4;
+  syncLayoutDimensions(dim);
 }
 
 export function frontLeftHardpoints(
   dim: DimensionParams,
 ): FrontCornerHardpoints {
-  syncWheelbaseToChassis(dim);
-  return mapFront(defaultFrontLeftHardpoints(), dim, dim.axleOffsetZ);
+  syncLayoutDimensions(dim);
+  return mapFront(defaultFrontLeftHardpoints(), dim, frontAxleLocalZ(dim));
 }
 
 /** Same double-wishbone geometry as the front, placed at the rear axle. */
 export function rearLeftHardpoints(dim: DimensionParams): FrontCornerHardpoints {
-  syncWheelbaseToChassis(dim);
-  return mapFront(defaultFrontLeftHardpoints(), dim, -dim.axleOffsetZ);
+  syncLayoutDimensions(dim);
+  return mapFront(defaultFrontLeftHardpoints(), dim, rearAxleLocalZ(dim));
 }
 
 export function rearHardpoints(dim: DimensionParams): RearSuspensionHardpoints {
-  syncWheelbaseToChassis(dim);
-  const rearAxleZ = -dim.axleOffsetZ;
-  return mapRear(defaultRearHardpoints(), dim, rearAxleZ);
+  syncLayoutDimensions(dim);
+  return mapRear(defaultRearHardpoints(), dim, rearAxleLocalZ(dim));
 }

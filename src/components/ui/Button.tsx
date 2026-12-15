@@ -1,3 +1,4 @@
+import { forwardRef } from 'react'
 import { controlSurface, controlSurfaceTransition } from '../../lib/controlSurface'
 import { cn } from '../../lib/utils'
 
@@ -26,17 +27,16 @@ function resolveVariant(variant: ButtonVariant): {
   }
 }
 
-export function Button({
-  className,
-  variant = 'default',
-  size = 'sm',
-  ...props
-}: ButtonProps) {
+export const Button = forwardRef<HTMLButtonElement, ButtonProps>(function Button(
+  { className, variant = 'default', size = 'sm', ...props },
+  ref,
+) {
   const { euclid, destructive } = resolveVariant(variant)
   const resolvedSize = size === 'md' ? 'sm' : size
 
   return (
     <button
+      ref={ref}
       type="button"
       className={cn(
         'inline-flex items-center justify-center rounded-lg text-sm font-medium disabled:opacity-50 disabled:pointer-events-none',
@@ -58,4 +58,4 @@ export function Button({
       {...props}
     />
   )
-}
+})

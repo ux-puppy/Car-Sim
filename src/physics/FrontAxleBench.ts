@@ -1,7 +1,9 @@
 import * as RAPIER from '@dimforge/rapier3d-compat';
 import type { PhysicsWorld } from './PhysicsWorld';
 import type { VehicleConfig } from './VehicleConfig';
-import { DoubleWishboneCorner } from './suspension/DoubleWishboneCorner';
+import { createWheelCorner, isSimpleSuspension } from './suspension/createWheelCorner';
+import type { IWheelCorner } from './suspension/WheelCorner';
+import { applySimpleSteerFromRack } from './applySimpleSteerFromRack';
 import {
   mirrorFrontHardpoints,
   validateGeometry,
@@ -20,9 +22,10 @@ import { RollingRoad, ROAD_SURFACE_Y } from './road/RollingRoad';
 import type { SuspensionRig } from './SuspensionRig';
 import { fillBenchTelemetry } from './BenchTelemetryFill';
 import type { VehicleInput } from '../input/InputController';
-import { Drivetrain } from './Drivetrain';
+import { Drivetrain, hubOmegasFromCorners } from './Drivetrain';
+import { roadConfig } from './road/RoadConfig';
+import { applyRigTires, stepPhysics } from './tire/applyCornerTire';
 import { applyWheelTorqueCommands } from './applyWheelTorqueCommands';
-import { applyPostStepMechanicalLimits } from './mechanicalLimits/applyPostStepMechanicalLimits';
 
 const WORLD_Z = { x: 0, y: 0, z: 1 };
 
@@ -36,7 +39,7 @@ export class FrontAxleBench implements SuspensionRig {
   readonly rigAnchor: RAPIER.RigidBody;
   readonly heaveCarrier: RAPIER.RigidBody;
   readonly chassisStub: RAPIER.RigidBody;
-  readonly corners: DoubleWishboneCorner[];
+  readonly corners: IWheelCorner[];
   readonly cornerLabels = ['Front left', 'Front right'] as const;
   readonly steeringRack: SteeringRack;
   readonly roads: RollingRoad[];
@@ -53,6 +56,8 @@ export class FrontAxleBench implements SuspensionRig {
     handbrake: 0,
     reset: false,
     toggleReverse: false,
+    shiftUp: false,
+    shiftDown: false,
   };
 
   constructor(physicsWorld: PhysicsWorld, config: VehicleConfig) {
@@ -142,19 +147,16 @@ export class FrontAxleBench implements SuspensionRig {
     );
     applyBodyMass(this.steeringRack.body, config.steering.rackMass);
 
-    const cornerLeft = new DoubleWishboneCorner(
-      this.world,
-      this.chassisStub,
-      config,
-      leftHp,
-      this.steeringRack.body,
-    );
-    const cornerRight = new DoubleWishboneCorner(
+    const cornerLeft = createWheelCorner(this.world, this.chassisStub, config, leftHp, {
+      steeringRack: this.steeringRack.body,
+      steerable: true,
+    });
+    const cornerRight = createWheelCorner(
       this.world,
       this.chassisStub,
       config,
       mirrorFrontHardpoints(leftHp),
-      this.steeringRack.body,
+      { steeringRack: this.steeringRack.body, steerable: true },
     );
     this.corners = [cornerLeft, cornerRight];
 
@@ -176,13 +178,13 @@ export class FrontAxleBench implements SuspensionRig {
       STAGE2_MASSES.steeringRack +
       STAGE2_MASSES.heaveCarrier +
       unsprungPerCorner * 2;
-    assertBenchMass(expected, expected);
+    if (!isSimpleSuspension()) {
+      assertBenchMass(expected, expected);
+    }
   }
 
   setDriverInput(input: VehicleInput): void {
-    if (input.toggleReverse) {
-      this.drivetrain.toggleReverse();
-    }
+    this.drivetrain.consumeShiftInput(input, this.config);
     this.driverInput = input;
     this.steeringRack.setSteerInput(input.steer);
   }
@@ -218,25 +220,29 @@ export class FrontAxleBench implements SuspensionRig {
     }
 
     this.steeringRack.update(dt, this.config);
+    applySimpleSteerFromRack(this.steeringRack, this.corners, this.config);
     for (const corner of this.corners) {
       corner.applyCoilover(this.config);
     }
+    applyRigTires(
+      this.corners,
+      this.world,
+      this.config,
+      { x: 0, y: 0, z: -(this.roads[0]?.speed ?? 0) },
+      roadConfig.params.surface,
+      dt,
+    );
     const cmds = this.drivetrain.computeWheelTorques(
       this.driverInput,
       this.config,
       this.chassisStub,
+      null,
+      hubOmegasFromCorners(this.corners),
     );
     applyWheelTorqueCommands(this.corners, cmds, this.config, dt);
-    this.world.step();
+    stepPhysics(this.world);
     for (const corner of this.corners) {
-      corner.enforceHubSpinLock();
-    }
-    applyPostStepMechanicalLimits({
-      config: this.config,
-      corners: this.corners,
-      steeringRack: this.steeringRack,
-    });
-    for (const corner of this.corners) {
+      corner.enforceHubSpinLock({ dt });
       corner.updateTelemetry();
     }
     this.steeringRack.setWheelAngles(
@@ -265,6 +271,7 @@ export class FrontAxleBench implements SuspensionRig {
   }
 
   reset(): void {
+    this.drivetrain.resetShiftState();
     this.heaveCarrier.setTranslation({ x: 0, y: this.startY, z: 0 }, true);
     this.heaveCarrier.setRotation({ x: 0, y: 0, z: 0, w: 1 }, true);
     this.heaveCarrier.setLinvel({ x: 0, y: 0, z: 0 }, true);

@@ -1,6 +1,6 @@
 import * as RAPIER from '@dimforge/rapier3d-compat';
 import type { TelemetryBuffer } from '../telemetry/Telemetry';
-import type { DoubleWishboneCorner } from './suspension/DoubleWishboneCorner';
+import type { IWheelCorner } from './suspension/WheelCorner';
 import type { SolidAxleRear } from './suspension/SolidAxleRear';
 import type { ChassisTorsion } from './ChassisTorsion';
 import type { SteeringRack } from './SteeringRack';
@@ -23,7 +23,7 @@ export interface SuspensionRig {
   readonly frontChassis: RAPIER.RigidBody | null;
   readonly rearChassis: RAPIER.RigidBody | null;
   readonly torsion: ChassisTorsion | null;
-  readonly corners: readonly DoubleWishboneCorner[];
+  readonly corners: readonly IWheelCorner[];
   readonly cornerLabels: readonly string[];
   readonly rearAxle: SolidAxleRear | null;
   readonly steeringRack: SteeringRack | null;

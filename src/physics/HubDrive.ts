@@ -1,5 +1,4 @@
 import * as RAPIER from '@dimforge/rapier3d-compat';
-import type { VehicleConfig } from './VehicleConfig';
 
 export function applyHubTorque(
   hub: RAPIER.RigidBody,
@@ -50,37 +49,4 @@ export function applyHubTorque(
     );
   }
   return { drive: driveTorque, brake: brakeApplied };
-}
-
-/** Contact can add spin after the solver step; bleed it off when coasting. */
-export function dampCoastWheelSpin(
-  hub: RAPIER.RigidBody,
-  axisWorld: { x: number; y: number; z: number },
-  config: VehicleConfig,
-  coasting: boolean,
-  chassisLongitudinalSpeedMs: number,
-): void {
-  if (!coasting) return;
-
-  const av = hub.angvel();
-  const spinOmega =
-    av.x * axisWorld.x + av.y * axisWorld.y + av.z * axisWorld.z;
-  const expectedOmega =
-    chassisLongitudinalSpeedMs / Math.max(config.tire.radius, 1e-3);
-  let next = spinOmega;
-  const slip = spinOmega - expectedOmega;
-  next -= slip * 0.7;
-
-  if (Math.abs(chassisLongitudinalSpeedMs) < 0.5) {
-    next = 0;
-  }
-
-  hub.setAngvel(
-    {
-      x: av.x - axisWorld.x * spinOmega + axisWorld.x * next,
-      y: av.y - axisWorld.y * spinOmega + axisWorld.y * next,
-      z: av.z - axisWorld.z * spinOmega + axisWorld.z * next,
-    },
-    true,
-  );
 }

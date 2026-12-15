@@ -1,6 +1,6 @@
 import * as RAPIER from '@dimforge/rapier3d-compat';
 import * as THREE from 'three';
-import type { VehicleConfig } from '../VehicleConfig';
+import { tyreSimUsesCage, type VehicleConfig } from '../VehicleConfig';
 import {
   chassisLocalToWorld,
   worldDirToBodyLocal,
@@ -18,7 +18,8 @@ import {
 import { SpringDamper } from './SpringDamper';
 import { applyBodyMass, STAGE3_MASSES } from './MassBudget';
 import { wheelCollisionGroups } from '../../utils/Constants';
-import { applyHubTorque, dampCoastWheelSpin } from '../HubDrive';
+import { applyHubTorque } from '../HubDrive';
+import { tyreRoundCylinder } from '../tire/tyreShape';
 import { chassisForwardSpeedMs } from '../Drivetrain';
 
 const WORLD_X: Vec3 = { x: 1, y: 0, z: 0 };
@@ -292,16 +293,17 @@ export class SolidAxleRear {
     hub: RAPIER.RigidBody,
     config: VehicleConfig,
   ): void {
-    const r = config.tire.radius;
-    const w = config.tire.width;
-    const border = 0.02;
+    const shape = tyreRoundCylinder(config.tire);
     const collider = RAPIER.ColliderDesc.roundCylinder(
-      w / 2,
-      Math.max(0.05, r - border),
-      border,
+      shape.halfHeight,
+      shape.radius,
+      shape.border,
     )
       .setDensity(0)
-      .setFriction(config.tire.frictionCoefficient)
+      .setFriction(0)
+      .setSensor(tyreSimUsesCage(config.tire.simModel))
+      .setActiveEvents(RAPIER.ActiveEvents.CONTACT_FORCE_EVENTS)
+      .setContactForceEventThreshold(0)
       .setRestitution(0.05)
       .setCollisionGroups(wheelCollisionGroups);
     const quat = new THREE.Quaternion().setFromAxisAngle(
@@ -408,9 +410,9 @@ export class SolidAxleRear {
   private enforceHubSpinLock(
     hub: RAPIER.RigidBody,
     axle: RAPIER.RigidBody,
-    config: VehicleConfig,
-    coasting: boolean,
-    chassisLongitudinalSpeedMs: number,
+    _config: VehicleConfig,
+    _coasting: boolean,
+    _chassisLongitudinalSpeedMs: number,
   ): void {
     const ur = axle.rotation();
     const hr = hub.rotation();
@@ -438,13 +440,6 @@ export class SolidAxleRear {
         z: _axleWorld.z * spinOmega,
       },
       true,
-    );
-    dampCoastWheelSpin(
-      hub,
-      { x: _axleWorld.x, y: _axleWorld.y, z: _axleWorld.z },
-      config,
-      coasting,
-      chassisLongitudinalSpeedMs,
     );
   }
 

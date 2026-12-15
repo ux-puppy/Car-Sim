@@ -1,20 +1,16 @@
 import * as RAPIER from '@dimforge/rapier3d-compat';
 import * as THREE from 'three';
 import type { VehicleConfig } from './VehicleConfig';
-import {
-  clamp,
-  relativeTwistAngle,
-  worldAxisFromBody,
-} from '../utils/MathUtils';
+import { relativeTwistAngle, worldAxisFromBody } from '../utils/MathUtils';
 
 const axisLocal = new THREE.Vector3(0, 0, 1);
 const axisWorld = new THREE.Vector3();
-const _qCorr = new THREE.Quaternion();
-const _qRear = new THREE.Quaternion();
+const TORSION_MAX_TORQUE = 400_000;
 
 export interface TorsionTelemetry {
   twistAngleRad: number;
   twistAngleDeg: number;
+  maxTwistAngleDeg: number;
   twistRate: number;
   restoringTorque: number;
 }
@@ -25,6 +21,7 @@ export class ChassisTorsion {
   public telemetry: TorsionTelemetry = {
     twistAngleRad: 0,
     twistAngleDeg: 0,
+    maxTwistAngleDeg: 8,
     twistRate: 0,
     restoringTorque: 0,
   };
@@ -49,12 +46,16 @@ export class ChassisTorsion {
       rearBody,
       true,
     ) as RAPIER.RevoluteImpulseJoint;
-    this.joint.setLimits(-maxTwistRad, maxTwistRad);
+    this.joint.setContactsEnabled(false);
+    this.joint.configureMotorModel(RAPIER.MotorModel.ForceBased);
+    this.joint.setMotorMaxForce(TORSION_MAX_TORQUE);
+    this.applyLimits(maxTwistRad);
+    this.joint.configureMotorPosition(0, 50_000, 6_000);
   }
 
   updateMaxTwist(maxTwistRad: number, config: VehicleConfig): void {
     config.chassis.maxTwistAngle = maxTwistRad;
-    this.joint.setLimits(-maxTwistRad, maxTwistRad);
+    this.applyLimits(maxTwistRad);
   }
 
   applyTorsionForces(
@@ -62,10 +63,23 @@ export class ChassisTorsion {
     rearBody: RAPIER.RigidBody,
     config: VehicleConfig,
   ): void {
+    const maxTwist = Math.max(0.01, config.chassis.maxTwistAngle);
+    const stiffness = config.chassis.torsionalStiffness;
+    const damping = config.chassis.torsionalDamping;
+    this.applyLimits(maxTwist);
+    this.joint.configureMotorModel(RAPIER.MotorModel.ForceBased);
+    this.joint.setMotorMaxForce(TORSION_MAX_TORQUE);
+    // Rest pose is the assembled (untwisted) joint angle.
+    this.joint.configureMotorPosition(0, stiffness, damping);
+
     const qFront = frontBody.rotation();
     const qRear = rearBody.rotation();
-    const twist =
-      relativeTwistAngle(qFront, qRear, axisLocal);
+    let twist = 0;
+    try {
+      twist = this.joint.angle();
+    } catch {
+      twist = relativeTwistAngle(qFront, qRear, axisLocal);
+    }
     worldAxisFromBody(qFront, axisLocal, axisWorld);
     const wFront = frontBody.angvel();
     const wRear = rearBody.angvel();
@@ -74,87 +88,17 @@ export class ChassisTorsion {
       axisWorld.y * (wRear.y - wFront.y) +
       axisWorld.z * (wRear.z - wFront.z);
 
-    const stiffness = config.chassis.torsionalStiffness;
-    const damping = config.chassis.torsionalDamping;
-    const torque = -stiffness * twist - damping * twistRate;
-
-    const tx = torque * axisWorld.x;
-    const ty = torque * axisWorld.y;
-    const tz = torque * axisWorld.z;
-
-    rearBody.addTorque({ x: tx, y: ty, z: tz }, true);
-    frontBody.addTorque({ x: -tx, y: -ty, z: -tz }, true);
-
     this.telemetry = {
       twistAngleRad: twist,
       twistAngleDeg: (twist * 180) / Math.PI,
+      maxTwistAngleDeg: (maxTwist * 180) / Math.PI,
       twistRate,
-      restoringTorque: torque,
+      restoringTorque: -stiffness * twist - damping * twistRate,
     };
   }
 
-  enforceMechanicalLimits(
-    frontBody: RAPIER.RigidBody,
-    rearBody: RAPIER.RigidBody,
-    config: VehicleConfig,
-  ): void {
-    const max = config.chassis.maxTwistAngle;
-    const qFront = frontBody.rotation();
-    const qRear = rearBody.rotation();
-    let twist = relativeTwistAngle(qFront, qRear, axisLocal);
-    if (Math.abs(twist) > max) {
-      const clamped = clamp(twist, -max, max);
-      const delta = clamped - twist;
-      worldAxisFromBody(qFront, axisLocal, axisWorld);
-      _qCorr.setFromAxisAngle(axisWorld, delta);
-      _qRear.set(qRear.x, qRear.y, qRear.z, qRear.w).normalize();
-      _qRear.premultiply(_qCorr).normalize();
-      rearBody.setRotation(
-        { x: _qRear.x, y: _qRear.y, z: _qRear.z, w: _qRear.w },
-        true,
-      );
-      twist = clamped;
-    }
-    this.dampTwistVelocityAtLimit(frontBody, rearBody, max, twist);
-  }
-
-  private dampTwistVelocityAtLimit(
-    frontBody: RAPIER.RigidBody,
-    rearBody: RAPIER.RigidBody,
-    max: number,
-    twist: number,
-  ): void {
-    if (Math.abs(twist) < max - 1e-5) return;
-    const qFront = frontBody.rotation();
-    worldAxisFromBody(qFront, axisLocal, axisWorld);
-    const wFront = frontBody.angvel();
-    const wRear = rearBody.angvel();
-    const rel = {
-      x: wRear.x - wFront.x,
-      y: wRear.y - wFront.y,
-      z: wRear.z - wFront.z,
-    };
-    const twistRate =
-      rel.x * axisWorld.x + rel.y * axisWorld.y + rel.z * axisWorld.z;
-    const deepening =
-      (twist >= max - 1e-5 && twistRate > 0) ||
-      (twist <= -max + 1e-5 && twistRate < 0);
-    if (!deepening) return;
-    rearBody.setAngvel(
-      {
-        x: wRear.x - axisWorld.x * twistRate,
-        y: wRear.y - axisWorld.y * twistRate,
-        z: wRear.z - axisWorld.z * twistRate,
-      },
-      true,
-    );
-    frontBody.setAngvel(
-      {
-        x: wFront.x + axisWorld.x * twistRate,
-        y: wFront.y + axisWorld.y * twistRate,
-        z: wFront.z + axisWorld.z * twistRate,
-      },
-      true,
-    );
+  private applyLimits(maxTwistRad: number): void {
+    const max = Math.max(0.01, maxTwistRad);
+    this.joint.setLimits(-max, max);
   }
 }
